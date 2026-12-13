@@ -1,0 +1,21 @@
+node_modules/
+dist/
+out/
+release/
+.cache/
+.playwright-cli/
+playwright-report/
+test-results/
+coverage/
+*.tsbuildinfo
+*.log
+.env*
+!.env.example
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local review copies of the design brief; not part of a public build.
+/Margin-项目构建文档*.md
+/Margin-项目构建文档*.pdf

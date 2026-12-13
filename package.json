@@ -1,0 +1,62 @@
+{
+  "name": "margin-editor",
+  "version": "0.1.0",
+  "description": "A local-first writing and presentation editor for people and agents.",
+  "private": true,
+  "author": "Margin contributors",
+  "license": "MIT",
+  "repository": "github:jiebro0721/Margin",
+  "type": "module",
+  "main": "desktop/main.cjs",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "overrides": {
+    "pptxgenjs": {
+      "image-size": "2.3.0"
+    }
+  },
+  "scripts": {
+    "start": "npm run build && node scripts/start.cjs",
+    "dev": "vite --host 127.0.0.1",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && vite build",
+    "test": "tsx --test tests/*.test.ts",
+    "test:e2e": "playwright test",
+    "verify": "npm test && npm run build && npm run test:e2e",
+    "package:win": "npm run build && node scripts/package.mjs"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.8.1",
+    "@codemirror/language": "^6.11.1",
+    "@codemirror/legacy-modes": "^6.5.1",
+    "@codemirror/search": "^6.5.10",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/view": "^6.37.0",
+    "docx": "^9.5.1",
+    "fflate": "^0.8.2",
+    "katex": "0.19.1",
+    "lucide-react": "1.91.0",
+    "pdfjs-dist": "6.5.438",
+    "pptxgenjs": "^4.0.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "@playwright/test": "1.66.0",
+    "@resvg/resvg-js": "^2.6.2",
+    "@types/jsdom": "^27.0.0",
+    "@types/katex": "0.16.8",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "electron": "45.7.0",
+    "jsdom": "^27.4.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.3",
+    "vite": "8.4.2"
+  }
+}
