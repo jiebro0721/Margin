@@ -25,7 +25,14 @@ export function choicesFor(project:Project,view:ViewState) {
     })
     return choices
   }
-  const source=body.source, from=Math.min(view.from,view.to,source.length), to=Math.min(Math.max(view.from,view.to),source.length)
+  // The session currently offers targets in the entry only. Virtual paper offsets
+  // and selections in a child file are never authorizations for unrelated text.
+  const source=body.source, tree=body.tex?.files.length?body.tex:undefined
+  const local=tree && view.texPath!==undefined
+  const valid=local&&view.texPath===tree.entry&&view.texFrom!==undefined&&view.texTo!==undefined
+  const a=local?valid?view.texFrom!:-1:view.from
+  const b=local?valid?view.texTo!:-1:view.to
+  const from=Math.min(a,b,source.length), to=Math.min(Math.max(a,b),source.length)
   if (to>from) choices.push({id:crypto.randomUUID(),from,to,text:source.slice(from,to),category:'选区',label:'当前选区',selected:true})
   let section=0, prev=-1
   for (const block of parseTex(source)) {

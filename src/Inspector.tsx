@@ -87,7 +87,7 @@ function Comments(props: Props) {
             <strong>{t.created ? '我' : t.id === 'sample-time' ? '林清' : '陈方'}</strong><span>{t.created ? stamp(t.created) : '示例批注'}</span>
             <IconButton icon={done ? RotateCcw : Check} label={done ? '重新打开' : '标记为已解决'} onClick={() => patch(t.id, {resolved: !done}, done ? '重开批注' : '解决批注')}/>
           </div>
-          <button className="quoted" title="定位批注" onClick={() => jump(t)}>{!linked && <b>待定位 · </b>}{address(p, t.anchor)}</button>
+          <button className="quoted" title="定位批注" onClick={() => jump(t)}>{!linked && <b>待定位 · </b>}{t.anchor.type==='text'&&t.anchor.path&&<small className="thread-path" title={t.anchor.path}>{t.anchor.path}</small>}{address(p, t.anchor)}</button>
           <p>{t.text}</p>
           {s && <div className="proposal">
             <div className="changes"><del aria-label="原文">{s.before}</del><ins aria-label="建议">{s.after}</ins></div>

@@ -4,16 +4,12 @@
 .output-dialog,.output-pages{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}
 .output-dialog .word-preview {overflow:auto;padding:0 20px}
 .output-warning{flex:none;padding:10px 18px;background:#fdf3e1;color:#815128;max-height:20vh;overflow:auto;font-size:13px;line-height:1.7}
-.output-pages{background:var(--desk)}
+.output-pages{background:var(--desk);container:pdf-preview / inline-size}
 .output-pages .build-bar{display:flex;align-items:center;gap:7px;font-size:12px}
+.output-pages .pdf-counter{white-space:nowrap}
 .output-pages .build-paper{max-width:calc(840px * var(--output-zoom,1))}
-.project-overview{flex:1;min-width:0;overflow:auto;display:flex;background:var(--desk);padding:clamp(12px,3vw,38px)}
-.project-overview article{background:white;width:min(100%,640px);margin:auto;padding:clamp(22px,4vw,48px);border:1px solid var(--line);border-radius:13px;box-shadow:0 6px 25px #1a403408;overflow-wrap:anywhere}
-.project-eyebrow,.project-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;color:var(--teal);font-size:13px;font-weight:600}
-.project-overview h2{font-size:clamp(19px,2vw,26px);margin:18px 0 8px}
-.project-overview code{font:13px/1.65 Consolas,monospace;color:#5b717a;user-select:text}
-.project-overview dl{display:flex;gap:15px;flex-wrap:wrap;margin:25px 0;border-block:1px solid #e3e9e7;padding:20px 0}
-.project-overview dl div{flex:1;min-width:78px}
-.project-overview dt{font-size:12px;color:#5c717b}
-.project-overview dd{margin:5px 0 0;font-size:16px;font-weight:600}
-.project-overview p{font-size:14px;line-height:1.8;color:#485b63;margin-bottom:22px}
+@container pdf-preview (width < 360px) {
+  .output-pages .build-bar{gap:3px;padding-inline:6px}
+  .output-pages .build-bar .icon-btn{width:26px}
+  .output-pages .build-paper-view{padding:8px;scrollbar-gutter:stable}
+}

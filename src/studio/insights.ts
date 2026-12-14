@@ -26,7 +26,7 @@ export function threadLocations(project: Project) {
     let group = '待定位', quote = ''
     if (located(content, anchor)) {
       if (anchor.type === 'text') {
-        group = chapters.findLast(section => section.start <= anchor.from)?.title ?? group
+        group = anchor.path ?? chapters.findLast(section => section.start <= anchor.from)?.title ?? group
         quote = anchor.quote
       } else if (content.kind === 'deck') {
         group = `第 ${1 + content.slides.findIndex(slide => slide.id === anchor.slideId)} 页`

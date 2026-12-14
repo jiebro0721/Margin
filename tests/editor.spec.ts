@@ -207,11 +207,13 @@ test('folder shortcut and ZIP share primary entry selection, local styles and co
   await expect(page.locator('.template-stats')).toContainText('archive')
   await expect(page.locator('.template-check')).toContainText('缺失 0 处')
   await button(page,'打开工程').click();await button(page,'继续编辑').click()
-  await expect(page.locator('.project-overview code')).toHaveText('b/main.tex')
+  await expect(page.locator('.project-bar [data-path]')).toHaveAttribute('data-path','b/main.tex')
+  await expect(page.locator('.paper-stack')).toContainText('Shared text.')
   await expect(page.locator('.raw-source')).toHaveCount(0)
   await page.locator('.project-nav-file[title="shared/company.sty"]').click()
-  await expect(page.locator('.build-editor .cm-content')).toContainText('ProvidesPackage')
-  await button(page,'关闭对话框').click()
+  await expect(page.locator('.surfaces .cm-content')).toContainText('ProvidesPackage')
+  await button(page,'返回主文件').click()
+  await expect(page.locator('.surfaces .cm-content')).toContainText('documentclass')
   await button(page,'导出').click();await expect(page.getByRole('dialog').getByRole('button',{name:'编译并预览'})).toBeVisible()
   await expect(page.locator('.export-choices')).not.toContainText('.docx')
   const zip=info.outputPath('export.zip');await pick(app,zip)
@@ -220,6 +222,61 @@ test('folder shortcut and ZIP share primary entry selection, local styles and co
   expect(Object.keys(unzipSync(await readFile(zip))).sort()).toEqual(['a/main.tex','b/main.tex','illustrations/graph.tex','shared/body.tex','shared/company.sty'])
   await button(page,'打开或导入 (Ctrl+O)').click();await expect(page.locator('.entry-cards button')).toHaveCount(2)
   await button(page,'关闭对话框').click();await pick(app,root);await page.keyboard.press('Control+Shift+o');await expect(page.locator('.entry-cards button')).toHaveCount(2)
+})
+
+test('editable project paper follows the included file, formula, table and comment through save and ZIP',async({editor:{app,page}},info)=>{
+  const root=info.outputPath('book'), child='shared/chapter.tex'
+  for (const dir of ['zh','shared']) await mkdir(join(root,dir),{recursive:true})
+  const main=String.raw`\documentclass{article}
+\newif\iflocal
+\localtrue
+\newcommand{\pair}[2]{\iflocal#2\else#1\fi}
+\begin{document}
+\input{../shared/chapter}
+\end{document}`
+  const source=String.raw`\section{\pair{First chapter}{第一节}}
+
+正文里有 $a+b$ 和一张表。
+
+\begin{tabular}{ll}
+名称 & 数值 \\
+苹果 & 30 \\
+\end{tabular}`.replaceAll('\n','\r\n')
+  await writeFile(join(root,'zh/main.tex'),main); await writeFile(join(root,child),source)
+  await pick(app,root); await button(page,'打开工程文件夹').click();await button(page,'打开工程').click()
+  if (await button(page,'继续编辑').isVisible()) await button(page,'继续编辑').click()
+  const heading=page.locator('.kind-section .paper-run'), code=page.locator('.surfaces .cm-content')
+  await expect(heading).toHaveText('第一节');await expect(page.locator('.paper-stack')).not.toContainText('First chapter')
+  await button(page,'并排').click();await heading.click();await page.keyboard.press('End');await page.keyboard.insertText('初稿')
+  await expect(code).toContainText('{First chapter}{第一节初稿}')
+  await expect(page.locator('.project-path')).toHaveAttribute('data-path',child)
+  await page.keyboard.press('Control+z');await expect(heading).toHaveText('第一节')
+  await page.keyboard.press('Control+y');await expect(heading).toHaveText('第一节初稿')
+  await button(page,'返回主文件').click();await expect(code).toContainText('documentclass')
+  await button(page,'撤销 (Ctrl+Z)').click();await expect(code).toContainText('{First chapter}{第一节}')
+  await button(page,'重做 (Ctrl+Y)').click();await expect(code).toContainText('{First chapter}{第一节初稿}')
+  await heading.click();await page.keyboard.press('Home');await button(page,'源码').click();await expect(code).toBeFocused()
+  await page.keyboard.insertText('新');await button(page,'并排').click();await expect(heading).toHaveText('新第一节初稿')
+  await page.locator('.inline-formula').click();await button(page,'LaTeX 源码').click()
+  await page.getByRole('textbox',{name:'公式源码'}).fill('x+y');await button(page,'应用').click()
+  await expect(code).toContainText('$x+y$')
+  const cell=page.locator('td .paper-run').filter({hasText:'苹果'})
+  await cell.click();await page.keyboard.press('End');await page.keyboard.insertText('汁');await expect(code).toContainText('苹果汁')
+  await heading.click();await page.keyboard.press('Home');await page.keyboard.press('Shift+End');await button(page,'添加批注 (Ctrl+Alt+M)').click()
+  await page.getByLabel('批注内容').fill('核对中文标题');await button(page,'添加批注').click()
+  await button(page,'返回主文件').click();await expect(code).toContainText('documentclass')
+  await page.locator('.thread .quoted').click();await expect(code).toContainText('新第一节初稿')
+  await expect(page.locator('.project-nav-file[aria-current=true]')).toHaveAttribute('title',child)
+  const zip=info.outputPath('revision.zip');await pick(app,zip);await button(page,'导出').click()
+  await page.locator('.export-choices button').filter({hasText:'.zip'}).click();await button(page,'导出 ZIP').click()
+  await expect.poll(()=>existsSync(zip)).toBe(true)
+  const files=unzipSync(await readFile(zip))
+  expect(strFromU8(files['zh/main.tex'])).toBe(main)
+  expect(strFromU8(files[child])).toBe(source.replace('第一节','新第一节初稿').replace('a+b','x+y').replace('苹果','苹果汁'))
+  const p=await roundTrip(app,page,info.outputPath('revision.margin'))
+  expect(p.comments[0].anchor).toMatchObject({path:child,quote:'新第一节初稿'})
+  await expect(heading).toHaveText('新第一节初稿');await expect(cell).toHaveText('苹果汁')
+  expect((await readFile(join(root,child),'utf8'))).toBe(source)
 })
 
 test('workbench: multi-file project, template, native compilation, both SyncTeX directions and ZIP',async({editor:{app,page}},info)=>{
@@ -264,6 +321,14 @@ test('workbench: multi-file project, template, native compilation, both SyncTeX 
     await expect.poll(()=>existsSync(pdf)).toBe(true);expect((await readFile(pdf)).subarray(0,5).toString()).toBe('%PDF-')
     await button(page,'关闭对话框').click();await expect(page.locator('.output-pages canvas')).toBeVisible()
     const same=info.outputPath('same.pdf');await output(app,page,same,'PDF');expect((await readFile(same)).equals(await readFile(pdf))).toBe(true)
+    await button(page,'回到编辑').click()
+    const paragraph=page.locator('.paper-sheet .paper-run').filter({hasText:'Second paragraph'}).first()
+    await paragraph.click();await button(page,'编译稿').click()
+    await button(page,'定位当前行').click();await expect(page.locator('.project-result .sync-position')).toBeVisible()
+    const proof=await page.locator('.project-result .sync-position').boundingBox()
+    await page.mouse.click(proof!.x+8,proof!.y+8)
+    await expect(paragraph).toBeVisible()
+    await expect(page.locator('.project-path')).toHaveAttribute('data-path','章节/试验 A.tex')
     await page.locator('button.status-action').filter({hasText:'工程与编译'}).click()
     await page.locator('.build-list button').filter({hasText:'试验 A'}).click()
     await code.click();await page.keyboard.press('Control+End');await page.keyboard.insertText(' again')

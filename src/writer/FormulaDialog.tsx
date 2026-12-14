@@ -13,6 +13,7 @@ import { NumberOptions } from './Numbering.tsx'
 import './formula.css'
 
 interface Props {
+  macros?:Record<string,string>
   initial: string
   insert?: 'inline' | 'paragraph'
   entry?: EquationEntry
@@ -23,10 +24,10 @@ interface Props {
   close: () => void
 }
 
-export function FormulaDialog({initial, insert, entry, standalone, auto, suggested, apply, close}: Props) {
+export function FormulaDialog({initial, insert, entry, standalone, auto, suggested, apply, close, macros}: Props) {
   const [draft, setDraft] = useState(initial)
-  const error = useMemo(() => checkFormula(draft), [draft])
-  const [source, setSource] = useState(!!initial && !!error)
+  const error = useMemo(() => checkFormula(draft,macros), [draft,macros])
+  const [source, setSource] = useState(!!initial && (!!error || !!macros && Object.keys(macros).some(name=>initial.includes(name))))
   const [display, setDisplay] = useState(!!entry)
   const [spec, setSpec] = useState<EquationSpec>(entry ?? {mode:'auto',label:suggested,tag:'',star:false})
   const [failure,setFailure] = useState('')
@@ -38,7 +39,7 @@ export function FormulaDialog({initial, insert, entry, standalone, auto, suggest
   const [input, setInput] = useState<{field: MathfieldElement; read: () => string}>()
   const field = input?.field
   const slots = draft.match(/\\placeholder\b/g)?.length ?? 0
-  const canVisualize = !draft || !error || (!!slots && !checkFormula(draft.replace(/\\placeholder\{\}/g, 'x')))
+  const canVisualize = !draft || !error || (!!slots && !checkFormula(draft.replace(/\\placeholder\{\}/g, 'x'),macros))
 
   useEffect(() => {
     const node = host.current
@@ -113,7 +114,7 @@ export function FormulaDialog({initial, insert, entry, standalone, auto, suggest
     if (!source && !input) return
     const value = currentDraft()
     if (value !== draft) setDraft(value)
-    if (checkFormula(value)) return
+    if (checkFormula(value,macros)) return
     try {
       apply(value, display, {mode:spec.mode, label:spec.mode === 'none' ? '' : spec.label.trim(),
         tag:spec.mode === 'custom' ? spec.tag.trim() : '',star:spec.mode === 'custom' && spec.star})
@@ -161,7 +162,7 @@ export function FormulaDialog({initial, insert, entry, standalone, auto, suggest
       {source ? <>
         <textarea autoFocus data-autofocus aria-label="公式源码" className="formula-input" rows={3} placeholder="例如：E = mc^2" value={draft} spellCheck={false}
           onChange={e => {setWarning(''); setDraft(e.target.value)}}/>
-        <div className="formula-preview" aria-label="排版预览">{!error ? <MathDisplay tex={draft}/> : '排版预览'}</div>
+        <div className="formula-preview" aria-label="排版预览">{!error ? <MathDisplay tex={draft} macros={macros}/> : '排版预览'}</div>
         <span role="status" className={status ? 'formula-warning' : ''}>{status || '只需填写公式内容，不用加 $。'}</span>
       </> : <>
         <div className="formula-surface" onClick={() => field?.focus()}>

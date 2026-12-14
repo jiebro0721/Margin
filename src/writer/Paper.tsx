@@ -53,8 +53,11 @@ export function Paper({source, lines, slides, zoom, root, actions, onPage, onZoo
     actions?.patch(at, at, prefix + emptyRun + (at < source.length ? gap : ''), '开始写作', at + prefix.length)
   }
   const pages = useMemo(() => slides.length ? slides : paginate(lines, heights, source, rows), [source, lines, slides, heights, rows])
-  const base = slides.length ? 960 : 794
-  const factor = (width && actions ? Math.min(1, Math.max(0.32, (width - 54) / base)) : 1) * zoom
+  // The writing surface can reflow independently of the immutable compiled page.
+  // Keep Chinese text legible when the file tree, source and comments are all open.
+  const flowing=!!actions&&!!lines[0]?.project&&!slides.length&&width>0&&width<815
+  const base = slides.length ? 960 : flowing ? Math.max(354,Math.min(794,Math.floor((width-30)/.94))) : 794
+  const factor = (width && actions ? Math.min(1, Math.max(0.32, (width - (flowing?30:54)) / base)) : 1) * zoom
   const live = useRef({onPage, onZoom, zoom})
   live.current = {onPage, onZoom, zoom}
   useLayoutEffect(() => {
@@ -80,7 +83,7 @@ export function Paper({source, lines, slides, zoom, root, actions, onPage, onZoo
     observer.observe(host)
     for (const page of host.querySelectorAll('.paper-content')) observer.observe(page)
     return () => observer.disconnect()
-  }, [lines, pages, slides, heights, rows, wrapper, images])
+  }, [lines, pages, slides, heights, rows, wrapper, images,base])
   useLayoutEffect(() => {
     if (!actions) return
     const host = wrapper.current!
@@ -136,7 +139,7 @@ export function Paper({source, lines, slides, zoom, root, actions, onPage, onZoo
     for (const [key, value] of Object.entries(ranges)) CSS.highlights.set(key, value)
     return () => {CSS.highlights.delete('comment'); CSS.highlights.delete('selected')}
   })
-  return <div className="paper-viewport" ref={wrapper}>
+  return <div className={`paper-viewport${flowing?' paper-reflow':''}`} ref={wrapper}>
     <div className="paper-stack" style={{zoom: factor}}>
       {pages.map((page, i) => {
         const step = Math.min(page.steps, steps[i] ?? page.steps)

@@ -2,7 +2,7 @@ import {useEffect, useRef, useState} from 'react'
 import type {PdfPoint} from './desktop.d.ts'
 import './tex/compilation.css'
 
-export function PdfPage({data,page,marker,ready,point,enabled,zoom,label='编译 PDF'}:{data:Uint8Array;page:number;marker?:PdfPoint;ready:(n:number)=>void;point?:(p:PdfPoint)=>void;enabled?:boolean;zoom:number;label?:string}) {
+export function PdfPage({data,page,marker,ready,point,enabled,zoom,label='编译 PDF',pointTitle}:{data:Uint8Array;page:number;marker?:PdfPoint;ready:(n:number)=>void;point?:(p:PdfPoint)=>void;enabled?:boolean;zoom:number;label?:string;pointTitle?:string}) {
   const canvas = useRef<HTMLCanvasElement>(null), pin = useRef<HTMLDivElement>(null)
   const [size,setSize] = useState<{width:number;height:number}>(), [issue,fail] = useState('')
   useEffect(()=> {
@@ -37,7 +37,7 @@ export function PdfPage({data,page,marker,ready,point,enabled,zoom,label='编译
     {issue && <p role="alert">{issue}</p>}
     {!size && !issue && <p>正在绘制第 {page} 页…</p>}
     <div className="build-paper" style={{width:`${zoom}%`,visibility:size?'visible':'hidden','--output-zoom':zoom/100} as React.CSSProperties}>
-      <canvas ref={canvas} aria-label={label} title={enabled?'单击定位到对应源码行':'PDF 预览'} className={enabled?'locatable':''} onClick={event=>{
+      <canvas ref={canvas} aria-label={label} title={enabled?pointTitle??'单击定位到对应源码行':'PDF 预览'} className={enabled?'locatable':''} onClick={event=>{
         if (!size || !enabled || !point) return
         const rect=event.currentTarget.getBoundingClientRect()
         point({page,x:(event.clientX-rect.left)*size.width/rect.width,y:(event.clientY-rect.top)*size.height/rect.height})

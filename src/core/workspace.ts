@@ -10,8 +10,13 @@ export interface ViewState {
   selected: string[]
   from: number
   to: number
+  texPath?: string
+  texFrom?: number
+  texTo?: number
+  split?: number
 }
-interface Revision {project: Project; label: string; at: number}
+type Cursor=Pick<ViewState,'from'|'to'|'texPath'|'texFrom'|'texTo'>
+interface Revision {project: Project; label: string; at: number; cursor?:Cursor; reverse?:Cursor}
 export interface Tab {
   key: string
   project: Project
@@ -36,13 +41,27 @@ export function commit(tab: Tab, project: Project, label: string, merge = false,
   return {...tab, project, undo, redo: []}
 }
 
+/** File cursors belong to the corresponding content snapshot. Keep the user's current
+ * zoom and pane arrangement even when a history step takes them to another chapter. */
+export function commitWriting(tab:Tab,project:Project,label:string,selection:Partial<ViewState>,merge=false):Tab {
+  const changed=commit(tab,project,label,merge)
+  const view={...tab.view,...selection}
+  if (changed===tab || !selection.texPath) return {...changed,view}
+  const {from,to,texPath,texFrom,texTo}=tab.view
+  const last=changed.undo.at(-1)!
+  const cursor=last.cursor??{from,to,texPath,texFrom,texTo}
+  const reverse={from:view.from,to:view.to,texPath:view.texPath,texFrom:view.texFrom,texTo:view.texTo}
+  return {...changed,view,undo:[...changed.undo.slice(0,-1),{...last,cursor,reverse}]}
+}
+
 export function travel(tab: Tab, direction: 'undo' | 'redo', count = 1): Tab {
   const other = direction === 'undo' ? 'redo' : 'undo'
   while (count-- > 0) {
     const destination = tab[direction].at(-1)
     if (!destination) break
-    tab = {...tab, project: destination.project, [direction]: tab[direction].slice(0, -1),
-      [other]: [...tab[other], {...destination, project: tab.project, at: 0}]}
+    tab = {...tab, project: destination.project, view:destination.cursor?{...tab.view,...destination.cursor}:tab.view,
+      [direction]: tab[direction].slice(0, -1),
+      [other]: [...tab[other], {...destination, project: tab.project, at: 0,cursor:destination.reverse,reverse:destination.cursor}]}
   }
   return tab
 }

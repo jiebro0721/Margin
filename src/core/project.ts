@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { Deck, DocumentBody, SlideElement } from './model.ts'
+import type { Deck, DocumentBody, Manuscript, SlideElement } from './model.ts'
 import { checkpointLimit, packProject, projectByteLimit, texLimits, unpackProject, validResources } from './storage.ts'
 
 export { byteLimit, fromBase64, projectByteLimit, texLimits, toBase64 } from './storage.ts'
@@ -36,7 +36,8 @@ export const texPath = z.string().min(1).max(220).refine(name => {
 })
 export const texText = /\.(?:tex|ltx|sty|cls|clo|def|cfg|fd|ldf|ist|bib|bst|bbl|bbx|cbx|lbx|dtx|tikz|pgf|csv|dat|txt)$/i
 // validResources checks the exact byte counts and encoding across all snapshots.
-const textFile = z.strictObject({path:texPath.regex(texText),text:z.string().max(texLimits.text)})
+const textPath = texPath.regex(texText)
+const textFile = z.strictObject({path:textPath,text:z.string().max(texLimits.text)})
 const binaryFile = z.strictObject({path:texPath.regex(/\.(?:png|jpe?g|pdf|otf|ttf|ttc)$/i),
   base64:z.string().min(4).max(Math.ceil(texLimits.binary/3)*4)})
 export function distinctPaths(paths:string[]) {
@@ -53,7 +54,7 @@ const manuscript = z.strictObject({kind:z.literal('manuscript'),source:z.string(
   .refine(m => !m.regions || m.regions.every(r => r.to <= m.source.length && (r.locked || m.source.slice(r.from,r.to) === r.tex)))
 const content: z.ZodType<DocumentBody> = z.union([manuscript, deck])
 const anchor = z.discriminatedUnion('type', [
-  z.strictObject({type: z.literal('text'), from: offset, to: offset, quote: z.string(), detached: z.boolean().optional()}),
+  z.strictObject({type: z.literal('text'), path: textPath.optional(), from: offset, to: offset, quote: z.string(), detached: z.boolean().optional()}),
   z.strictObject({type: z.literal('slide'), slideId: id, ids: z.array(id)}),
 ])
 const thread = z.strictObject({
@@ -61,11 +62,14 @@ const thread = z.strictObject({
   suggestion: z.strictObject({before: z.string(), after: z.string(), state: z.enum(['pending', 'accepted', 'rejected', 'reverted'])}).optional(),
 })
 const snapshot = z.strictObject({content, comments: z.array(thread).refine(distinct)})
-const project = snapshot.extend({
+  // Detached comments retain the old path even after a child file is removed.
+  .refine(({content, comments}) => comments.every(({anchor: a}) => a.type !== 'text' || a.path === undefined ||
+    (content.kind === 'manuscript' && a.from <= a.to && (a.detached || located(content, a)))))
+const project = snapshot.safeExtend({
   format: z.literal('margin'), version: z.literal(1), id, title: id,
   warnings: z.array(z.string()),
   original: z.strictObject({name: id, base64: z.string()}).optional(),
-  checkpoints: z.array(snapshot.extend({label: id, created: z.number()})).max(checkpointLimit),
+  checkpoints: z.array(snapshot.safeExtend({label: id, created: z.number()})).max(checkpointLimit),
 })
 export type Project = z.infer<typeof project>
 export type Thread = z.infer<typeof thread>
@@ -96,8 +100,23 @@ export function decodeProject(data: Uint8Array): Project {
   return result.data
 }
 
-export function textAnchor(source: string, from: number, to: number): TextAnchor {
-  return {type: 'text', from, to, quote: source.slice(from, to)}
+export function manuscriptText(body: Manuscript, path?: string): string | undefined {
+  if (path === undefined || path === body.tex?.entry) return body.source
+  return body.tex?.files.find(file => file.path === path)?.text
+}
+
+export function textAnchor(source: string, from: number, to: number, path?: string): TextAnchor {
+  const anchor: TextAnchor = {type: 'text', from, to, quote: source.slice(from, to)}
+  if (path !== undefined) anchor.path = path
+  return anchor
+}
+
+function anchoredText(body: Manuscript, anchor: TextAnchor): string | undefined {
+  // Only pathless anchors address the entry. A former child may become the entry.
+  if (anchor.detached || (anchor.path !== undefined && anchor.path === body.tex?.entry)) return
+  const source = manuscriptText(body, anchor.path)
+  if (source !== undefined && anchor.from >= 0 && anchor.to >= anchor.from && anchor.to <= source.length &&
+    source.slice(anchor.from, anchor.to) === anchor.quote) return source
 }
 
 export function located(content: DocumentBody, anchor: Anchor): boolean {
@@ -105,24 +124,46 @@ export function located(content: DocumentBody, anchor: Anchor): boolean {
     const slide = content.kind === 'deck' && content.slides.find(s => s.id === anchor.slideId)
     return !!slide && anchor.ids.every(id => slide.elements.some(item => item.id === id))
   }
-  return content.kind === 'manuscript' && !anchor.detached && anchor.to >= anchor.from && anchor.to <= content.source.length &&
-    content.source.slice(anchor.from, anchor.to) === anchor.quote
+  return content.kind === 'manuscript' && anchoredText(content, anchor) !== undefined
 }
 
-/** Map one contiguous edit. An overlap is not permission to rewrite the new text. */
+function editRange(a: string, b: string) {
+  let start = 0, end = a.length
+  const delta = b.length - a.length
+  while (start < a.length && a[start] === b[start]) start++
+  while (end > start && end + delta > start && a[end - 1] === b[end + delta - 1]) end--
+  return {a, b, start, end, delta}
+}
+
+function moveAnchor(t: TextAnchor, edit: ReturnType<typeof editRange>): TextAnchor {
+  const {a, b, start, end, delta} = edit
+  if (t.to <= start) return t
+  if (t.from >= end) return delta ? {...t, from: t.from + delta, to: t.to + delta} : t
+  // A package insertion plus an edit later in the body can enclose untouched
+  // comments. Keep one only when its full context survives unambiguously.
+  if (t.quote && t.from >= start && t.to <= end) {
+    const left = Math.max(start,t.from-24), right = Math.min(end,t.to+24)
+    const context = a.slice(left,right), found = b.indexOf(context,start)
+    if (context.length >= t.quote.length + 8 && a.indexOf(context) === left && a.lastIndexOf(context) === left &&
+        found >= 0 && found + context.length <= end + delta && b.lastIndexOf(context) === found && b.indexOf(context) === found) {
+      const shift = found - left
+      return {...t, from: t.from + shift, to: t.to + shift}
+    }
+  }
+  return {...t, detached: true}
+}
+
+/** Map one contiguous edit per file. Proof regions always belong to the entry. */
 export function updateContent(p: Project, next: DocumentBody): Project {
   if (p.content.kind !== next.kind) throw Error('不能在原工程里更换文档类型。')
   if (p.content.kind !== 'manuscript' || next.kind !== 'manuscript') return {...p, content: next}
   const previous = p.content
   next = {...previous, ...next}
-  const a = p.content.source, b = next.source
-  if (a === b) return previous.tex === next.tex && previous.regions === next.regions ? p : {...p,content:next}
+  if (previous.source === next.source && previous.tex === next.tex && previous.regions === next.regions) return p
   if (!p.comments.length && !previous.regions?.length) return {...p,content:next}
-  let start = 0, end = a.length
-  const delta = b.length - a.length
-  while (start < a.length && a[start] === b[start]) start++
-  while (end > start && end + delta > start && a[end - 1] === b[end + delta - 1]) end--
-  if (next.regions && next.regions === previous.regions) {
+  const main = previous.source === next.source ? undefined : editRange(previous.source, next.source)
+  if (main && next.regions && next.regions === previous.regions) {
+    const {start, end, delta} = main
     // An explicit proofreader replacement supplies its own anchors. Other
     // edits crossing a region invalidate its permission to replace text again.
     next.regions = next.regions.map(r => {
@@ -131,24 +172,26 @@ export function updateContent(p: Project, next: DocumentBody): Project {
       return {...r,from:Math.min(r.from,start),to:Math.max(end,r.to)+delta,locked:true}
     })
   }
-  const comments = p.comments.map(c => {
-    const t = c.anchor
-    if (t.type !== 'text' || t.detached) return c
-    if (t.to <= start) return c
-    if (t.from >= end) return {...c, anchor: {...t, from: t.from + delta, to: t.to + delta}}
-    // A package insertion plus an edit later in the body can enclose untouched
-    // comments. Keep one only when its full context survives unambiguously.
-    if (t.quote && t.from >= start && t.to <= end) {
-      const left = Math.max(start,t.from-24), right = Math.min(end,t.to+24)
-      const context = a.slice(left,right), found = b.indexOf(context,start)
-      if (context.length >= t.quote.length + 8 && a.indexOf(context) === left && a.lastIndexOf(context) === left &&
-          found >= 0 && found + context.length <= end + delta && b.lastIndexOf(context) === found && b.indexOf(context) === found) {
-        const shift = found - left
-        return {...c, anchor: {...t, from: t.from + shift, to: t.to + shift}}
-      }
+  // An absent edit means unchanged; null means the text file disappeared.
+  const children = new Map<string, ReturnType<typeof editRange> | null>()
+  if (previous.tex?.files !== next.tex?.files && p.comments.some(c => c.anchor.type === 'text' && c.anchor.path !== undefined)) {
+    const files = new Map(next.tex?.files.map(file => [file.path, file.text]))
+    for (const {path, text} of previous.tex?.files ?? []) {
+      const after = files.get(path)
+      if (text !== undefined && after !== text) children.set(path, after === undefined ? null : editRange(text, after))
     }
-    return {...c, anchor: {...t, detached: true}}
-  })
+  }
+  let comments = p.comments
+  for (const [index, c] of p.comments.entries()) {
+    const t = c.anchor
+    if (t.type !== 'text' || t.detached) continue
+    const edit = t.path === undefined ? main : children.get(t.path)
+    if (edit === undefined) continue
+    const anchor = edit === null ? {...t, detached: true} : moveAnchor(t, edit)
+    if (anchor === t) continue
+    if (comments === p.comments) comments = p.comments.slice()
+    comments[index] = {...c, anchor}
+  }
   return {...p, content: next, comments}
 }
 
@@ -160,13 +203,19 @@ export function changeSuggestion(p: Project, id: string, action: 'accepted' | 'r
   if (edit.state !== (revert ? 'accepted' : 'pending')) throw Error('这条建议已处理。')
   let result = p, newAnchor = target
   if (action !== 'rejected') {
-    if (!located(p.content, target) || target.quote !== (revert ? edit.after : edit.before)) {
+    const source = anchoredText(p.content, target)
+    if (source === undefined || target.quote !== (revert ? edit.after : edit.before)) {
       throw Error('原文已变化，不会覆盖你的修改。请重新选择文本并核对。')
     }
     const value = revert ? edit.before : edit.after
-    const source = p.content.source.slice(0, target.from) + value + p.content.source.slice(target.to)
-    result = updateContent(p, {...p.content, source})
-    newAnchor = textAnchor(source, target.from, target.from + value.length)
+    const text = source.slice(0, target.from) + value + source.slice(target.to)
+    if (target.path === undefined) result = updateContent(p, {...p.content, source: text})
+    else {
+      const tex = p.content.tex!
+      const files = tex.files.map(file => file.path === target.path ? {...file, text} : file)
+      result = updateContent(p, {...p.content, tex: {...tex, files}})
+    }
+    newAnchor = textAnchor(text, target.from, target.from + value.length, target.path)
   }
   return {...result, comments: result.comments.map(c => c.id !== id ? c : {
     ...c, resolved: true, anchor: newAnchor, suggestion: {...edit, state: action},

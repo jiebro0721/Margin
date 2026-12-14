@@ -16,11 +16,12 @@ interface Props {
   body:Manuscript; title:string; tab:string; initialOffset:number; cache?:CompilationCache
   remember:(next:CompilationCache)=>void; edit:(body:Manuscript,label:string)=>void; close:()=>void; save:()=>Promise<boolean>
   undo?:()=>void; redo?:()=>void; template:()=>void
+  editPaper?:(file:string,line:number)=>void
 }
 
-export function Compilation({body,title,tab,cache,remember,edit,close,save,initialOffset,undo,redo,template,autoCompile,initialPath}:Props) {
+export function Compilation({body,title,tab,cache,remember,edit,close,save,initialOffset,undo,redo,template,autoCompile,initialPath,editPaper}:Props) {
   const tree = treeOf(body), files = useMemo(()=>snapshot(body).files,[body])
-  const start=initialPath&&initialPath!==tree.entry?0:Math.max(0,Math.min(body.source.length,initialOffset))
+  const start=Math.max(0,Math.min((files.find(f=>f.path===initialPath)??files[0]).text?.length??0,initialOffset))
   const [path,select]=useState(initialPath??tree.entry), [offset,move]=useState(start)
   const [filter,setFilter]=useState('')
   const visible=files.filter(f=>f.path.toLowerCase().includes(filter.toLowerCase().trim()))
@@ -165,7 +166,7 @@ export function Compilation({body,title,tab,cache,remember,edit,close,save,initi
         </div>
       </div>
       {log && last && <div className="build-log">{!last.result.ok && last.body===body && last.result.line && <button onClick={()=>go({file:last.result.file??tree.entry,line:last.result.line!})}>转到 {last.result.file??tree.entry} 第 {last.result.line} 行</button>}<pre>{last.result.log}</pre></div>}
-      <div className="build-footer"><span role="status" title={status}>{status}</span>{last && <button aria-pressed={log} onClick={()=>showLog(!log)}><Terminal size={15}/>编译日志</button>}</div>
+      <div className="build-footer"><span role="status" title={status}>{status}</span>{editPaper&&text!==undefined&&tree.files.length>0&&<button disabled={busy} onClick={()=>editPaper(file,pos.line)} title="在主编辑器中编辑这一行对应的内容"><BookOpen size={15}/>回到纸面编辑</button>}{last && <button aria-pressed={log} onClick={()=>showLog(!log)}><Terminal size={15}/>编译日志</button>}</div>
       <p className="build-trust">{window.margin?'只编译可信工程。首次运行或源码改变时需要确认。临时副本禁用 shell escape 和自动安装，仍有本机文件访问风险。':'真实编译需要 Margin 桌面版及本机 TeX 环境。'}</p>
     </section>
   </Dialog>

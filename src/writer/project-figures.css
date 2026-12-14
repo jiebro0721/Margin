@@ -1,0 +1,6 @@
+.project-figure {display:block;width:100%;text-align:center;white-space:normal;break-inside:avoid}
+button.project-figure:hover {box-shadow:0 0 0 2px #55928740}
+.project-figure-media {position:relative;display:grid;place-items:center;width:100%;max-width:100%;max-height:820px;margin:auto;overflow:hidden}
+.project-figure-media .paper-image {position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.project-figure-caption {display:block;padding-top:8px;font-size:14px;line-height:1.6;color:#546066;text-wrap:pretty}
+.beamer .project-figure-media {max-height:350px}

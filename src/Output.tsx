@@ -1,7 +1,7 @@
 import {lazy, Suspense, useEffect, useRef, useState} from 'react'
-import {ChevronLeft,ChevronRight,Download,Play,FileText} from 'lucide-react'
+import {ChevronLeft,ChevronRight,Download,BookOpen, LocateFixed} from 'lucide-react'
 import {fromBase64, type Project} from './core/project.ts'
-import type {Manuscript} from './core/model.ts'
+import type {BuildResult,PdfPoint,SourcePoint} from './desktop.d.ts'
 import type {ImportResultOfBytes} from './io/manuscript.ts'
 import {cleanName,writeFile} from './io/files.ts'
 import {Dialog,IconButton} from './ui.tsx'
@@ -12,31 +12,46 @@ const WordPreview=lazy(()=>import('./word/WordPreview.tsx').then(m=>({default:m.
 
 export type OutputCopy={tab:string;body:Project['content'];kind:'word'|'quick'|'tex';pdf?:Uint8Array;docx?:ImportResultOfBytes}
 
-function PdfPages({pdf,label}:{pdf:Uint8Array;label:string}) {
+function PdfPages({pdf,label,locate,position}:{pdf:Uint8Array;label:string;locate?:(p:PdfPoint)=>void;position?:PdfPoint}) {
   const [page,turn]=useState(1),[count,setCount]=useState(1),[zoom,scale]=useState(100)
+  useEffect(()=>{if(position)turn(position.page)},[position])
   return <div className="output-pages">
-    <div className="build-bar"><strong>{label}</strong><i/>
+    <div className="build-bar"><strong title={label}>{label}</strong><i/>
       <IconButton icon={ChevronLeft} label="预览上一页" disabled={page<=1} onClick={()=>turn(page-1)}/>
-      <span aria-live="polite">{page} / {count}</span>
+      <span aria-live="polite" className="pdf-counter">{page} / {count}</span>
       <IconButton icon={ChevronRight} label="预览下一页" disabled={page>=count} onClick={()=>turn(page+1)}/>
       <select aria-label="预览缩放" value={zoom} onChange={e=>scale(+e.target.value)}>{[50,75,100,125,150,200].map(z=><option value={z} key={z}>{`${z}%`}</option>)}</select>
     </div>
-    <PdfPage data={pdf} page={page} ready={setCount} zoom={zoom} label={label}/>
+    <PdfPage data={pdf} page={page} ready={setCount} zoom={zoom} label={label} marker={position} enabled={!!locate} point={locate} pointTitle="单击文字，回到对应段落编辑"/>
   </div>
 }
 
-export function ProjectView({body,title,pdf,outdated,compile,files}:{body:Manuscript;title:string;pdf?:Uint8Array;outdated:boolean;compile:()=>void;files:()=>void}) {
-  const tree=body.tex!
-  if (pdf) return <PdfPages pdf={pdf} label="已编译 · 导出使用此 PDF"/>
-  const count=(re:RegExp)=>tree.files.filter(f=>re.test(f.path)).length
-  const cls=body.source.match(/^[ \t]*\\documentclass(?:\[[^\]]*\])?\s*\{([^}]+)\}/m)?.[1]
-  return <div className="project-overview"><article>
-    <div className="project-eyebrow"><FileText size={21}/>LaTeX 工程 · {tree.engine==='xelatex'?'XeLaTeX':tree.engine==='lualatex'?'LuaLaTeX':'pdfLaTeX'}</div>
-    <h2>{title}</h2><code>{tree.entry}</code>
-    <dl>{[['文档类',cls||'由入口指定'],['工程文件',tree.files.length+1],['类与样式',count(/\.(cls|sty|clo|def|cfg)$/i)],['字体文件',count(/\.(ttf|otf|ttc)$/i)]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-    <p>{outdated?'源文件已修改，请重新编译以更新预览。':'首次预览需要在本机编译。'}编译将加载工程中的子文件、字体和自定义样式。预览与 PDF 导出共用同一份编译结果。</p>
-    <div className="project-actions"><button className="primary" onClick={compile}><Play size={15}/>{outdated?'重新编译并预览':'编译并预览'}</button><button className="secondary" onClick={files}>查看文件</button></div>
-  </article></div>
+export function ProjectView({result,edit,back,cursor}:{result:BuildResult;edit:(path:string,line:number)=>void;back:()=>void;cursor:SourcePoint}) {
+  const [matches,choose]=useState<SourcePoint[]>([]),[issue,tell]=useState(''),[pin,mark]=useState<PdfPoint>()
+  const id=useRef(0),sync=!!(result.synctex&&window.margin)
+  useEffect(()=>()=>{id.current++},[])
+  async function locate(point?:PdfPoint) {
+    const key=++id.current, buildId=result.buildId
+    choose([]);tell('正在定位…')
+    try {
+      if(point) {
+        const rows=await window.margin!.tex({action:'inverse',buildId,...point})
+        if (key!==id.current) return
+        if (rows.length===1) return edit(rows[0].file,rows[0].line)
+        tell(rows.length?'请选择要编辑的源文件位置。':'这里没有对应的源码行，请点击正文。');choose(rows)
+      } else {
+        const rows=await window.margin!.tex({action:'forward',buildId,...cursor,column:cursor.column??0})
+        if (key!==id.current) return
+        if (rows.length) mark(rows[0])
+        tell(rows.length?'':'这行没有排版位置，请在正文中选择文字。')
+      }
+    } catch(error) {if(key===id.current) tell((error as Error).message)}
+  }
+  return <section className="project-result">
+    <PdfPages pdf={result.pdf!} label={sync?'点击正文回到编辑':'编译 PDF'} locate={sync?locate:undefined} position={pin}/>
+    {issue&&<div className="project-matches" role="status">{issue}{matches.map(({file,line},i)=><button key={i} onClick={()=>edit(file,line)}>{file} · 第 {line} 行</button>)}</div>}
+    <div className="project-pdf-tools"><button onClick={back}><BookOpen size={14}/>回到编辑</button>{sync&&<button onClick={()=>locate()}><LocateFixed size={14}/>定位当前行</button>}</div>
+  </section>
 }
 
 interface Props {

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { BookOpen, Check, CheckCheck, ChevronDown, CircleAlert, CopyPlus, Download, FileCode2, FilePlus2, FileText, Focus, FolderOpen, History, Keyboard, Maximize2, MessageSquareText, Minus, PanelLeft, PencilLine, Plus, Presentation, Redo2, Save, ScanEye, Undo2, X } from 'lucide-react'
 import { Writer, type WriterHandle } from './writer/Writer.tsx'
@@ -7,8 +7,8 @@ import { Inspector, type Panel } from './Inspector.tsx'
 import { Export, PrintDocument } from './Export.tsx'
 import { Dialog, IconButton, MenuItem } from './ui.tsx'
 import { beamerSource, blankDeck, blankSource, sampleProject } from './core/examples.ts'
-import { encodeProject, located, newProject, textAnchor, updateContent, type Anchor, type Project, type Thread } from './core/project.ts'
-import { backupWorkspace, commit, openTab, travel, type Tab, type ViewState, type Workspace } from './core/workspace.ts'
+import { encodeProject, located, manuscriptText, newProject, textAnchor, updateContent, type Anchor, type Project, type Thread } from './core/project.ts'
+import { backupWorkspace, commit, commitWriting, openTab, travel, type Tab, type ViewState, type Workspace } from './core/workspace.ts'
 import { deriveDeck, isBeamer, parseTex, plainTex } from './core/tex.ts'
 import { cleanName, fileTypes, importFile, readLocal, writeFile } from './io/files.ts'
 import { Blocks, Files, FolderTree, PanelTop, Play, Workflow } from 'lucide-react'
@@ -17,7 +17,6 @@ import type { CompilationCache } from './tex/Compilation.tsx'
 import type { TexProject } from './tex/template.ts'
 import type { OutputCopy } from './Output.tsx'
 
-const ProjectView=lazy(()=>import('./Output.tsx').then(m=>({default:m.ProjectView})))
 const OutputPreview=lazy(()=>import('./Output.tsx').then(m=>({default:m.OutputPreview})))
 const Compilation=lazy(()=>import('./tex/Compilation.tsx').then(m=>({default:m.Compilation})))
 const TemplateDialog=lazy(()=>import('./tex/TemplateDialog.tsx').then(m=>({default:m.TemplateDialog})))
@@ -67,8 +66,28 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
   const slide = deck?.slides[slideIndex]
   const canBackup = useRef(0)
   const anyDirty = tabs.some(dirty)
+  const tabStrip=useRef<HTMLDivElement>(null)
+  useLayoutEffect(()=>{
+    const strip=tabStrip.current, selected=strip?.querySelector<HTMLElement>('.doc-tab.current')
+    if (!strip||!selected) return
+    function revealTab() {
+      const bound=strip!.getBoundingClientRect(), rect=selected!.getBoundingClientRect()
+      if (rect.left<bound.left) strip!.scrollLeft+=rect.left-bound.left
+      else if (rect.right>bound.right) strip!.scrollLeft+=rect.right-bound.right
+    }
+    function scroll(e:WheelEvent) {
+      if(e.deltaX||e.ctrlKey||strip!.scrollWidth<=strip!.clientWidth) return
+      e.preventDefault();strip!.scrollLeft+=e.deltaY
+    }
+    revealTab()
+    const observer=new ResizeObserver(revealTab)
+    observer.observe(strip);observer.observe(selected)
+    strip.addEventListener('wheel',scroll,{passive:false})
+    return ()=>{observer.disconnect();strip.removeEventListener('wheel',scroll)}
+  },[tab.key,tabs.length,project.title])
   const info = useMemo(() => {
     if (content.kind === 'deck') return {type: '演示文稿', count: content.slides.length}
+    if (content.tex?.files.length) return {type:'LaTeX',count:0}
     const text = parseTex(content.source).filter(l => l.kind !== 'raw').map(l => plainTex(l.text)).join(' ')
     return {type: isBeamer(content.source) ? 'Beamer' : 'LaTeX', count: [...text.replace(/\s/g,'')].length}
   }, [content])
@@ -99,7 +118,7 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
     setWorkspace(ws => ({...ws, tabs: ws.tabs.map(t => t.key === key ? fn(t) : t)}))
   }
   function update(v: Partial<ViewState>) {
-    if (v.mode === 'split' && view.mode !== 'split' && window.innerWidth < 1660 && !draft && panel !== 'original') showPanel(undefined)
+    if (v.mode === 'split' && view.mode !== 'split' && !multiple && window.innerWidth < 1660 && !draft && panel !== 'original') showPanel(undefined)
     updateTab(t => ({...t, view: {...t.view, ...v}}))
   }
   function saveEdit(p: Project, label: string) {updateTab(t => commit(t, p, label))}
@@ -140,7 +159,7 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
     else if (window.margin||hasWord||compiled) launch('preview')
     else launch('export')
   }
-  function showFile(path?:string) {setInitialPath(path);launch('compile')}
+  function showFile(path?:string,auto=false) {setInitialPath(path);launch(auto?'buildNow':'compile')}
   function session(name?:string) {setAgentTab(tab.key);chooseSkill(name);launch('agent')}
   function studio(recipe?:unknown) {offer(recipe);launch('studio')}
   function inspectOriginal() {if (hasPdf) launch('proof');else if (hasPpt) launch('details')}
@@ -149,14 +168,16 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
     if (content.kind === 'manuscript') {
       const r = writer.current?.target()
       if (!r || r.from === r.to) return notify('请先选择文本或点击一个段落。')
-      a = textAnchor(content.source, r.from, r.to)
+      const text=manuscriptText(content,r.path)
+      if (text===undefined) return notify('找不到所选文字对应的文件。')
+      a = textAnchor(text, r.from, r.to, r.path===content.tex?.entry?undefined:r.path)
     } else a = {type: 'slide', slideId: slide!.id, ids: view.selected.filter(id => slide?.elements.some(el => el.id === id))}
     showPanel('comments'); setSelected(undefined); annotate(a)
   }
   function jump(t: Thread) {
     if (!located(content,t.anchor)) return notify('原内容已变化，无法唯一定位。')
     setSelected(t.id)
-    if (t.anchor.type === 'text') writer.current?.go(t.anchor.from, t.anchor.to)
+    if (t.anchor.type === 'text') writer.current?.go(t.anchor.from, t.anchor.to,t.anchor.path)
     else update({slideId: t.anchor.slideId, selected:t.anchor.ids})
   }
   async function folder(entry?:FileSystemDirectoryEntry) {
@@ -292,7 +313,7 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
           <button className="open-project" title="打开工程文件夹 (Ctrl+Shift+O)" aria-label="打开工程文件夹" onClick={()=>void folder()}><FolderTree size={17}/><span>工程</span></button>
           <IconButton icon={Plus} label="新建 (Ctrl+N)" size={19} onClick={() => launch('new')}/>
         </div>
-        <div className="tab-list" role="tablist" aria-label="打开的文档">
+        <div ref={tabStrip} className="tab-list" role="tablist" aria-label="打开的文档">
           {tabs.map(t => <div key={t.key} className={`doc-tab${t === tab ? ' current' : ''}`}>
             <button role="tab" aria-selected={t === tab} title={`${t.project.title} · 双击重命名`} onClick={() => activate(t)} onDoubleClick={() => launch('rename')}>
               {t.project.content.kind === 'manuscript' ? <FileText size={16}/> : <Presentation size={16}/>}
@@ -316,10 +337,10 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
       </header>
       <main className="work-area">
         <section className="editor-area" key={tab.key}>
-          {content.kind === 'manuscript' ? <Writer ref={writer} source={content.source} project={project} view={view} update={update}
-            output={multiple?<Suspense fallback={<p>正在载入工程…</p>}>{modal!=='compile'&&modal!=='buildNow'&&modal!=='preview'&&<ProjectView key={currentBuild?.result.buildId} title={project.title} body={content} pdf={compiled} outdated={!!currentBuild} compile={()=>launch('buildNow')} files={()=>showFile()}/>}</Suspense>:undefined}
+          {content.kind === 'manuscript' ? <Writer ref={writer} body={content} project={project} view={view} update={update}
+            build={currentBuild} hidePdf={modal==='compile'||modal==='buildNow'||modal==='preview'}
             preview={hasWord?preview:undefined} compile={showFile}
-            edit={(source,label,from,to) => updateTab(t => t.project.content.kind==='manuscript'?({...commit(t, updateContent(t.project,{...t.project.content,source}), label, ['编辑文字','编辑源码'].includes(label)), view: {...t.view,from,to}}):t)}
+            edit={(next,label,selection,typing) => updateTab(t => t.project.content===content?commitWriting(t,updateContent(t.project,next),label,selection,typing):t)}
             sidebar={sidebar} toggleSidebar={() => side(!sidebar)} onComment={addComment} status={notify} selectedThread={selected}
             onPage={(p,n) => pages(old => old[0] === p && old[1] === n ? old : [p,n])} onZoom={zoom} original={() => toggle('original')}
             onThread={id => {showPanel('comments'); setSelected(id)}}/> :
@@ -333,7 +354,7 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
       <footer className="statusbar">
         {deck && <IconButton icon={PanelLeft} label="切换幻灯片列表" onClick={() => side(!sidebar)}/>}
         <span className="local-state"><i/>{hasWord?'Word':info.type}</span><div className="bar-divider"/>
-        {deck ? <span>幻灯片 {slideIndex + 1} / {deck.slides.length}</span> : multiple&&content.kind==='manuscript'?<span className="active-entry" title={content.tex!.entry}>{content.tex!.entry}</span>:<>
+        {deck ? <span>幻灯片 {slideIndex + 1} / {deck.slides.length}</span> : multiple&&content.kind==='manuscript'?<span className="active-entry" title={content.tex!.entry}>入口 · {content.tex!.entry}</span>:<>
           <span>{view.mode === 'code' ? `第 ${content.kind === 'manuscript' ? content.source.slice(0,view.from).split('\n').length : 1} 行` : `${stats[0]} / ${stats[1]} ${info.type === 'Beamer' ? '帧' : '页'}`}</span>
           <span>{info.count.toLocaleString()} 字</span></>}
         {!!project.warnings.length && <button className="warn-link" onClick={() => launch('warnings')}><CircleAlert size={13}/>{project.warnings.length} 条转换提示</button>}
@@ -379,7 +400,8 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
       {modal==='preview'&&<OutputPreview project={project} tab={tab.key} copy={copy} quick={()=>printDocument(size=>window.margin!.renderPdf(size))} remember={rememberOutput} close={closeModal} message={notify}/>}
       {(modal==='openTex'||modal==='pickedTex'||modal==='template'||modal==='reuse') && <TemplateDialog mode={modal==='openTex'||modal==='pickedTex'?'open':'template'} prepared={modal==='pickedTex'?prepared:undefined} initial={modal==='reuse'&&content.kind==='manuscript'?content:undefined}
         close={closeModal} create={(body,title,warnings,compile)=>{add(openTab({...newProject(cleanName(title),body),warnings}));if(compile)launch('buildNow')}}/>}
-      {(modal==='compile'||modal==='buildNow') && content.kind==='manuscript' && <Compilation autoCompile={modal==='buildNow'} initialPath={initialPath} body={content} title={project.title} tab={tab.key} initialOffset={view.from} cache={currentBuild} remember={remember}
+      {(modal==='compile'||modal==='buildNow') && content.kind==='manuscript' && <Compilation autoCompile={modal==='buildNow'} initialPath={initialPath??view.texPath} body={content} title={project.title} tab={tab.key} initialOffset={multiple?(!initialPath||initialPath===view.texPath?view.texFrom??0:0):view.from} cache={currentBuild} remember={remember}
+        editPaper={(file,line)=>{closeModal();requestAnimationFrame(()=>writer.current?.openLine(file,line))}}
         edit={(body,label)=>updateTab(t=>commit(t,updateContent(t.project,body),label,label.startsWith('编辑 ')))} close={closeModal} save={save}
         undo={tab.undo.length?()=>history('undo'):undefined} redo={tab.redo.length?()=>history('redo'):undefined} template={()=>launch('reuse')}/>}
       {modal==='proof' && content.kind==='manuscript' && hasPdf && original && <PdfProof data={original} source={content.source} regions={content.regions} close={closeModal} apply={(source,regions)=>{

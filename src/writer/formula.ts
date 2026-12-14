@@ -2,13 +2,13 @@ import katex from 'katex'
 import { safeMathEnv, tokenize } from '../core/tex-text.ts'
 
 /** Keep the editor's acceptance check and the paper/print renderer in sync. */
-export function renderFormula(tex: string, inline = false) {
+export function renderFormula(tex: string, inline = false, macros?: Record<string,string>) {
   try {
-    return katex.renderToString(tex, {displayMode: !inline, trust: false, maxExpand: 250, maxSize: 18, strict: 'ignore', output: 'htmlAndMathml'})
+    return katex.renderToString(tex, {displayMode: !inline, macros:macros&&{...macros}, trust: false, maxExpand: 250, maxSize: 18, strict: 'ignore', output: 'htmlAndMathml'})
   } catch {return undefined}
 }
 
-export function checkFormula(tex: string) {
+export function checkFormula(tex: string, macros?: Record<string,string>) {
   if (!tex.trim()) return '请先输入公式。'
   if (tex.length > 4096) return '公式较长，请在文稿源码中编辑。'
   if (/\\placeholder\b|\\sqrt(?:\[[^\]]*\])?\s*\{\s*\}|[\^_]\s*\{\s*\}/.test(tex)) return '还有空位未填写。'
@@ -34,7 +34,7 @@ export function checkFormula(tex: string) {
       return '这段公式包含特殊命令，请在文稿源码中编辑。'
     }
   }
-  return renderFormula(tex) ? '' : '暂时无法排版，请检查括号和公式内容。'
+  return renderFormula(tex,false,macros) ? '' : '暂时无法排版，请检查括号和公式内容。'
 }
 
 /** Payload and delimiters have different ranges, including for escaped dollars and CRLF. */

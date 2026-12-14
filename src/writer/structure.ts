@@ -8,6 +8,8 @@ export interface Line extends FlowBlock {
   number: string
   equation?: EquationEntry
   refs?: Map<string, string>
+  figure?: import('../tex/figures.ts').ProjectFigure
+  project?: import('./project-structure.ts').ProjectText
 }
 export interface Sheet {lines: Line[]; start: number; steps: number}
 export interface Heading {index: number; text: string; number: string; depth: number; steps?: number}
