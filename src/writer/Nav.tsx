@@ -15,9 +15,11 @@ interface Props {
   go: (from: number, to: number, code?: boolean) => void
   replace: (a: number, b: number, value: string) => void
   original: () => void
+  openFile?: (path:string) => void
 }
 
-export function Nav({project, source, lines, outline, current, page, setPage, go, replace, original}: Props) {
+export function Nav({project, source, lines, outline, current, page, setPage, go, replace, original,openFile}: Props) {
+  const tree=project.content.kind==='manuscript'?project.content.tex:undefined
   const [collapsed, collapse] = useState<number[]>([])
   const [needle, find] = useState(''), [replacement, change] = useState('')
   const [hit, select] = useState(-1)
@@ -67,7 +69,12 @@ export function Nav({project, source, lines, outline, current, page, setPage, go
     </div>}
     {page === 'files' && <div className="nav-body file-list">
       <div className="nav-label">工作文件</div>
-      <button onClick={() => go(0, 0, true)}><FileCode2/>main.tex</button>
+      <button onClick={() => go(0, 0, true)} title={tree?.entry}><FileCode2/><span>{tree?.entry??'main.tex'}</span></button>
+      {!!tree?.files.length&&openFile&&<>
+        <div className="nav-label">子文件与样式</div>
+        {tree.files.filter(f=>/\.(tex|ltx|sty|cls|bib|cfg|def|clo)$/i.test(f.path)).map(f=><button key={f.path} title={f.path} className="project-nav-file" onClick={()=>openFile(f.path)}><FileCode2/><span>{f.path.split('/').at(-1)}<small>{f.path.slice(0,f.path.lastIndexOf('/')+1)}</small></span></button>)}
+        <button className="subtle-link" onClick={()=>openFile(tree.entry)}>全部 {tree.files.length+1} 个文件 →</button>
+      </>}
       {project.original && <><div className="nav-label">只读原件</div><button title={project.original.name} onClick={original}><FileText/><span>{project.original.name}</span></button></>}
       {!!project.warnings.length && <><div className="nav-label">转换说明</div>{project.warnings.map((w, i) => <p className="empty-note" key={i}>{w}</p>)}</>}
     </div>}

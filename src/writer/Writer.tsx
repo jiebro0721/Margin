@@ -1,4 +1,4 @@
-import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
+import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type ReactNode } from 'react'
 import { Bold, BookOpen, ChevronDown, CodeXml, Columns2, FileCode2, Hash, Italic, MessageSquarePlus, PanelLeft, Sigma, Underline } from 'lucide-react'
 import { numberUnnumbered, setEquationScope, type EquationSpec } from '../core/equations.ts'
 import type { Project } from '../core/project.ts'
@@ -12,6 +12,7 @@ import { nextLabel, NumberingDialog } from './Numbering.tsx'
 import { addReference, formulaChange, locateFormula, type FormulaTarget } from './equation-edits.ts'
 import { inlineFormulas } from './formula.ts'
 import { Paper } from './Paper.tsx'
+import {wordImages} from '../word/images.ts'
 import { Nav } from './Nav.tsx'
 import { structure, type Line } from './structure.ts'
 import { emptyRun, lineBreak, runText } from './offsets.ts'
@@ -33,6 +34,9 @@ interface Props {
   onPage: (page: number, count: number) => void
   original: () => void
   onZoom: (value: number) => void
+  output?: ReactNode
+  preview?: () => void
+  compile?: (path?:string) => void
 }
 export interface WriterHandle {
   go: (from: number, to: number) => void
@@ -43,12 +47,17 @@ export interface WriterHandle {
 }
 const modes = [['paper','排版',BookOpen], ['split','并排',Columns2], ['code','源码', CodeXml]] as const
 const headings: Record<string,string> = {paragraph: '正文', section: '一级标题', subsection: '二级标题', subsubsection: '三级标题'}
-const labels: Record<string,string> = {...headings, title: '文稿标题', author: '作者', abstract: '摘要', date: '日期', caption: '图题', item: '列表', equation: '公式', raw: '源码块', frame: '帧标题'}
+const labels: Record<string,string> = {...headings, title: '文稿标题', author: '作者', abstract: '摘要', date: '日期', caption: '图题', item: '列表', equation: '公式', raw: '源码块', frame: '帧标题',table:'表格',image:'图片'}
+
+function editableRange(line:Line,from:number,to:number) {
+  if (line.kind==='image'||line.kind==='raw'||from<line.from||to>line.to) return false
+  return line.kind!=='table'||line.table?.rows.some(row=>row.cells.some(cell=>!cell.readonly&&cell.from<=from&&cell.to>=to))
+}
 
 export function Writer({ref, source, project, view, update, edit, sidebar, toggleSidebar, onComment, onThread, status,
-  selectedThread, onPage, original, onZoom}: Props) {
+  selectedThread, onPage, original, onZoom, output, preview, compile}: Props) {
   const {lines, outline, slides, equations} = useMemo(() => structure(source), [source])
-  const [page, setPage] = useState<'outline'|'files'|'search'>('outline')
+  const [page, setPage] = useState<'outline'|'files'|'search'>(output?'files':'outline')
   const [current, setCurrent] = useState(0)
   const [formula, setFormula] = useState<FormulaTarget>()
   const [numbering, setNumbering] = useState(false)
@@ -172,7 +181,7 @@ export function Writer({ref, source, project, view, update, edit, sidebar, toggl
     const line = lineAt(from) ?? (from === 0 && !to && mode !== 'code' ? lines.find(l => l.text === emptyRun) : undefined)
     if (line?.kind === 'equation' && to <= line.end) return actions.equation(line.from, line.to)
     if (line?.text === emptyRun) return setFormula({from: line.from, to: line.to, value: '', insert: line.kind === 'paragraph' ? 'paragraph' : 'inline'})
-    if (!line || from < line.from || to > line.to || line.kind === 'raw') return status('请先将光标放在一段可编辑的文字中。')
+    if (!line || !editableRange(line,from,to)) return status('请先将光标放在一段可编辑的文字中。')
     const a = from - line.from, b = to - line.from
     for (const math of inlineFormulas(line.text)) {
       if (a >= math.end || b <= math.start) continue
@@ -218,7 +227,7 @@ export function Writer({ref, source, project, view, update, edit, sidebar, toggl
   }
   function format(cmd: 'textbf'|'textit'|'underline') {
     if (from === to) return status('请先选择要设置格式的文字。')
-    if (!active || from < active.from || to > active.to || ['raw', 'equation'].includes(active.kind)) return status('请在同一个文本段落中选择。')
+    if (!active || !editableRange(active,from,to) || active.kind==='equation') return status('请选择同一段落或单元格中的文字。')
     const text = source.slice(from, to), prefix = `\\${cmd}{`
     if (/[{}$]/.test(text)) return status('选区包含公式或嵌套命令，请在源码中编辑。')
     if (source.slice(from - prefix.length, from) === prefix && source[to] === '}') patch(from - prefix.length, to + 1, text, '清除格式')
@@ -231,12 +240,13 @@ export function Writer({ref, source, project, view, update, edit, sidebar, toggl
   }
   useImperativeHandle(ref, () => ({go, format, openFormula, target, find: () => {if (!sidebar) toggleSidebar(); setPage('search')}}))
   return <div className="writer">
-    {sidebar && <Nav project={project} source={source} lines={lines} outline={outline} current={current} page={page} setPage={setPage}
-      go={(a,b,code) => go(a,b,code,mode,page === 'search')} replace={(a,b,v) => patch(a,b,v,'替换文字')} original={original}/>}
+    {sidebar && <Nav project={project} source={source} lines={lines} outline={outline} current={current} page={page} setPage={setPage} openFile={compile}
+      go={(a,b,code) => go(a,b,code||!!output,mode,page === 'search')} replace={(a,b,v) => patch(a,b,v,'替换文字')} original={original}/>}
     <div className="writer-main">
       <div className="format-bar" role="toolbar" aria-label="文稿工具">
         <IconButton icon={PanelLeft} label={sidebar ? '收起导航' : '展开导航'} onClick={toggleSidebar}/>
         <div className="bar-divider" />
+        {output ? <button className="secondary" onClick={()=>compile?.()}><FileCode2 size={15}/>编辑工程文件</button> : <>
         <label className="format-select" title="段落样式"><select aria-label="段落样式" value={active?.kind ?? 'paragraph'} disabled={!active || !(active.kind in headings)} onChange={e => setHeading(e.target.value)}>
           {Object.entries(headings).map(([k,v]) => <option key={k} value={k}>{v}</option>)}
           {active && !(active.kind in headings) && <option value={active.kind}>{labels[active.kind]}</option>}
@@ -252,14 +262,19 @@ export function Writer({ref, source, project, view, update, edit, sidebar, toggl
           <IconButton icon={MessageSquarePlus} label="添加批注 (Ctrl+Alt+M)" onClick={onComment}/>
           <IconButton icon={FileCode2} label="定位到源码" onClick={() => active && inspect(active)}/>
         </div>
+        </>}
         <div className="mode-switch">
-          {modes.map(([k,t,Icon]) => <button key={k} aria-label={t} title={t} aria-pressed={mode === k} onClick={() => setMode(k)}><Icon size={15}/><span>{t}</span></button>)}
+          {modes.map(([k,t,Icon]) => {
+            const label=k==='paper'&&output?'工程':k==='paper'&&preview?'编辑':t
+            return <button key={k} aria-label={label} title={label} aria-pressed={mode === k} onClick={() => setMode(k)}><Icon size={15}/><span>{label}</span></button>
+          })}
+          {preview&&<button className="word-final" onClick={preview} title="用 Microsoft Word 预览导出副本" aria-label="Word 排版预览"><BookOpen size={15}/><span>Word 预览</span></button>}
         </div>
       </div>
       <div className={`surfaces mode-${mode}`}>
         {mode !== 'paper' && <CodeEditor ref={editor} source={source} zoom={mode === 'code' ? view.zoom : 1} onChange={(s,a,b) => edit(s,'编辑源码',a,b)} onSelect={(a,b) => select(a,b,'code')}/>}
-        {mode !== 'code' && <Paper source={source} lines={lines} slides={slides} zoom={view.zoom} root={container} actions={actions}
-          onPage={(p, n, i) => {setCurrent(i); onPage(p, n)}} onZoom={onZoom} threads={project.comments} onThread={onThread} selectedThread={selectedThread}/>}
+        {mode !== 'code' && (output??<Paper source={source} lines={lines} slides={slides} zoom={view.zoom} root={container} actions={actions} images={wordImages(project)}
+          onPage={(p, n, i) => {setCurrent(i); onPage(p, n)}} onZoom={onZoom} threads={project.comments} onThread={onThread} selectedThread={selectedThread}/>)}
       </div>
     </div>
     {formula && <FormulaDialog initial={formula.value} insert={formula.insert} entry={formula.entry} auto={auto} suggested={nextLabel(source)}

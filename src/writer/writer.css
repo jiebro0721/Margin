@@ -1,3 +1,5 @@
+@import 'katex/dist/katex.min.css';
+
 .writer,.writer-main,.surfaces {display:flex;height:100%;min-width:0;min-height:0}
 .writer-main {flex:1;flex-direction:column;container:editor / inline-size}
 .nav-pane {display:flex;flex-direction:column;width:var(--nav-width);flex:none;border-right:1px solid var(--line);background:#fbfcfc}
@@ -105,8 +107,21 @@
 .tex-block.kind-subsubsection {padding-top:10px;font-size:16.5px}
 .section-number {color:#146c57;display:inline-block;font-family:Georgia,serif;font-weight:600;margin-right:14px;letter-spacing:0}
 .tex-block.kind-paragraph {padding-bottom:12px}
-.tex-block.kind-item {padding:0 0 8px 1.5em}
-.item-bullet {position:absolute;left:5px;color:var(--teal)}
+.paper-list {list-style:none;margin:0;padding:0}
+.tex-block.kind-item {padding-bottom:8px}
+.paper-item {display:grid;grid-template-columns:minmax(1.65em,max-content) minmax(0,1fr);gap:.5em;align-items:baseline}
+.item-bullet {text-align:right;color:var(--teal);font-variant-numeric:tabular-nums;max-width:12em;overflow-wrap:anywhere}
+.tex-block.kind-table {padding:7px 0 13px;white-space:normal}
+.paper-table {table-layout:fixed;border-collapse:collapse;width:100%;font-size:.91em;line-height:1.58;font-variant-numeric:tabular-nums}
+.paper-table td {white-space:pre-wrap;overflow-wrap:anywhere;vertical-align:middle;padding:6px 8px;border:1px solid #a8b5bb}
+.paper-table tr[data-table-row="0"] td {background:#eef3f5;font-weight:600}
+.paper-table td:focus-within {outline:1.5px solid var(--teal);outline-offset:-1px}
+.paper-table td>.paper-run:only-child {display:block;width:100%;min-height:1.58em}
+.paper-table .rich-run,.paper-table .inline-formula {max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+.paper-table .inline-formula {overflow:auto}
+.tex-block.kind-image {padding:6px 0 14px;line-height:0;text-align:center;cursor:default}
+.paper-image {max-width:100%;max-height:940px;height:auto;object-fit:contain}
+.paper-missing {color:#64747c;font:14px/1.6 var(--ui)}
 .tex-block.kind-raw {white-space:normal}
 .tex-block.kind-caption {text-align:center;font-size:14px;line-height:1.6;padding:8px 0 9px;color:#546066}
 .kind-caption .section-number {font-family:inherit;margin-right:9px;color:#39474d;font-weight:620}
@@ -157,5 +172,5 @@
   .print-host .paper-sheet {width:210mm!important;box-shadow:none;min-height:296.8mm;border-radius:0}
   .print-host .paper-sheet.beamer {width:960px!important;min-height:539px}
   .print-host .paper-sheet:not(:last-child), .print-slides>div:not(:last-child) {break-after:page}
-  .print-host .plot, .print-host .kind-equation {break-inside:avoid}
+  .print-host .plot, .print-host .kind-equation, .print-host .paper-table tr, .print-host .paper-image {break-inside:avoid}
 }

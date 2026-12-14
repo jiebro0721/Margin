@@ -1,14 +1,26 @@
 import { escapeTex } from '../core/tex.ts'
 import { safeMathEnv, tokenize } from '../core/tex-text.ts'
+import { wordFields, type TableLayout } from '../core/tex-table.ts'
 import { attr, child, children, enabled, wordDocument } from '../word/xml.ts'
-import { wordStyles } from '../word/styles.ts'
+import { alignment, rgb, wordStyles } from '../word/styles.ts'
+import { wordParts } from '../word/parts.ts'
 import { texAccents } from '../word/accents.ts'
 import { tableGrid } from '../word/table.ts'
 import { literal, patchRuns, runStyles, setText, type Mutation, type TextRegion } from '../word/patch.ts'
 import { xml } from './ooxml.ts'
 
 interface TextRange { from: number; to: number; node: Element; display?: boolean }
-interface Line { text: string; ranges?: TextRange[]; region?: TextRegion; cells?: Line[] }
+interface Line {
+  text: string; ranges?: TextRange[]; region?: TextRegion; cells?: Line[]
+  parts?: {separator: string; lines: Line[]}
+}
+export interface WordImage {src: string; alt: string; width?: number; height?: number}
+type Picture = (el: Element, before: boolean) => void
+
+function joined(lines: Line[], separator: string): Line {
+  if (lines.length === 1) return lines[0]
+  return {text: lines.map(line => line.text).join(separator), parts: {separator, lines}}
+}
 
 function wrap(line: Line, before: string, after = ''): Line {
   return {
@@ -367,8 +379,9 @@ function ordinaryRun(el: Element) {
     [...el.children].every(x => x.localName === 'rPr' || x.localName === 't' && !x.children.length && !/[\r\n]/.test(x.textContent ?? ''))
 }
 
-function paragraph(p: Element, warnings: Set<string>, refs: Map<string, string>): Line {
+function paragraph(p: Element, warnings: Set<string>, refs: Map<string, string>, picture?: Picture, cell = false): Line {
   let text = ''
+  const newline = cell ? '\\newline ' : '\\\\ '
   const ranges: TextRange[] = []
   const content = paragraphContent(p, refs)
   const simple = content.every(c => typeof c === 'string' || anchors.has(c.localName) || c.localName === 'oMath' || c.localName === 'oMathPara' || (c.localName === 'r' &&
@@ -392,18 +405,22 @@ function paragraph(p: Element, warnings: Set<string>, refs: Map<string, string>)
       }
       case 't': {
         const from = text.length
-        text += escapeTex(el.textContent ?? '').replace(/\r?\n/g, '\\\\ ')
+        text += escapeTex(el.textContent ?? '').replace(/\r?\n/g, newline)
         if (simple && from < text.length && !el.children.length) ranges.push({ node: el, from, to: text.length })
         return
       }
-      case 'br': case 'cr': text += attr(el, 'type') === 'page' ? '\\newpage ' : '\\\\ '; return
+      case 'br': case 'cr': text += !cell && attr(el, 'type') === 'page' ? '\\newpage ' : newline; return
       case 'tab': text += '    '; return
       case 'noBreakHyphen': text += '‑'; return
       case 'oMath': case 'oMathPara': {
         text += formula(el, warnings, mathOnly || el.localName === 'oMathPara', text, simple ? ranges : undefined)
         return
       }
-      case 'drawing': case 'pict': case 'object': case 'AlternateContent':
+      case 'drawing': case 'pict': case 'AlternateContent':
+        if (picture) {picture(el, !text.trim()); return}
+        warnings.add('图片、图表、文本框及嵌入对象仅保留在原件中。')
+        return
+      case 'object':
         warnings.add('图片、图表、文本框及嵌入对象仅保留在原件中。')
         return
       case 'ins': case 'moveTo': case 'del': case 'moveFrom':
@@ -422,24 +439,68 @@ function paragraph(p: Element, warnings: Set<string>, refs: Map<string, string>)
     else visit(el, 0)
   }
   const ordinary = content.every(c => typeof c !== 'string' && (anchors.has(c.localName) || ordinaryRun(c)))
+  if (cell && text.includes(newline)) {
+    let start = 0, i = 0
+    return joined(text.split(newline).map(part => {
+      const end = start + part.length, spans: TextRange[] = []
+      while (i < ranges.length && ranges[i].from < end) {
+        const r = ranges[i++]
+        if (r.from >= start && r.to <= end) spans.push({...r, from: r.from - start, to: r.to - start})
+      }
+      start = end + newline.length
+      return {text: part, ranges: spans}
+    }), newline)
+  }
   return {text, ranges, region: ordinary ? {from: 0, to: text.length, paragraph: p} : undefined}
 }
 
-function table(el: Element, warnings: Set<string>, refs: Map<string, string>): Line[] {
-  warnings.add('正文表格按网格提取，合并区以空格占位。内嵌表格和边框样式请对照原件核对。')
-  const {rows, columns} = tableGrid(el, warnings)
+function table(el: Element, warnings: Set<string>, refs: Map<string, string>, style: ParagraphStyle, picture?: Picture): Line[] {
+  const {rows, columns, grid} = tableGrid(el, warnings)
   if (!columns) return []
-  const result: Line[] = [{text: `\\begin{tabular}{${'l'.repeat(columns)}}`}]
-  for (const row of rows) {
+  const layout: TableLayout = {widths: grid.map(node => +attr(node, 'w')), cells: []}
+  if (enabled(child(rows[0]?.props, 'tblHeader'))) layout.header = true
+  const result: Line[] = []
+  function collect(container: Element, paragraphs: Line[], depth = 0) {
+    if (depth > 48) throw new Error('Word 表格嵌套过深。')
+    for (const node of container.children) {
+      if (node.localName === 'p') paragraphs.push(paragraph(node, warnings, refs, picture, true))
+      else if (node.localName === 'tbl') {
+        warnings.add('内嵌表格已按行列顺序展示文字，原件中的嵌套结构保留在原位。')
+        for (const row of tableGrid(node, warnings).rows) {
+          const fields: Line[] = []
+          for (const cell of row.cells) {
+            const nested: Line[] = []
+            collect(cell.node, nested, depth + 1)
+            fields.push(joined(nested, '\\newline '))
+          }
+          paragraphs.push(joined(fields, '　│　'))
+        }
+      } else if (['sdt', 'sdtContent', 'customXml', 'ins', 'moveTo'].includes(node.localName)) collect(node, paragraphs, depth + 1)
+    }
+  }
+  for (const [r, row] of rows.entries()) {
     const cells: Line[] = Array.from({length: columns}, () => ({text: ''}))
-    for (const {node, col} of row.cells) {
-      const paragraphs = children(node, 'p').map(p => paragraph(p, warnings, refs))
-      const text = paragraphs.map(line => line.text.replaceAll('\\\\ ', ' ')).join(' ')
-      if (paragraphs.length === 1 && text === paragraphs[0].text && !child(node, 'tbl')) cells[col] = paragraphs[0]
-      else cells[col] = {text}
+    for (const {node, col, colSpan, rowSpan} of row.cells) {
+      if (!picture) {
+        // Compatibility with saved projects from before geometry and soft breaks.
+        const ps = children(node, 'p').map(p => paragraph(p, warnings, refs))
+        const text = ps.map(line => line.text.replaceAll('\\\\ ', ' ')).join(' ')
+        cells[col] = ps.length === 1 && text === ps[0].text && !child(node, 'tbl') ? ps[0] : {text}
+        continue
+      }
+      const paragraphs: Line[] = []
+      collect(node, paragraphs)
+      cells[col] = joined(paragraphs, '\\par ')
+      const props = child(child(node, 'p'), 'pPr')
+      const inherited = style(props).hierarchy.map(s => child(child(s, 'pPr'), 'jc')).findLast(Boolean)
+      const align = alignment(attr(child(props, 'jc') ?? inherited))
+      const fill = rgb(attr(child(child(node, 'tcPr'), 'shd'), 'fill')) ?? ''
+      if (colSpan > 1 || rowSpan > 1 || align !== 'left' || fill) layout.cells.push([r, col, colSpan, rowSpan, align, fill])
     }
     result.push({text: `${cells.map(cell => cell.text).join(' & ')} \\\\`, cells})
   }
+  const hint = picture ? `% margin-table:${JSON.stringify(layout)}` : ''
+  result.unshift({text: `\\begin{tabular}{${'l'.repeat(columns)}}${hint}`})
   result.push({text: '\\end{tabular}'})
   return result
 }
@@ -454,7 +515,7 @@ function hasActiveFields(doc: Document) {
   return instructions.some(value => external.test(value)) || external.test(instructions.join(''))
 }
 
-export function readWord(data: Uint8Array) {
+export function readWord(data: Uint8Array, legacy = false) {
   const { parts, doc, body } = wordDocument(data)
   const warnings = new Set<string>()
   const files = Object.keys(parts)
@@ -470,12 +531,28 @@ export function readWord(data: Uint8Array) {
       el.getAttribute('TargetMode')?.trim().toLowerCase() === 'external' && !el.getAttribute('Type')?.endsWith('/hyperlink'))))
   if (active) warnings.add('文件包含嵌入内容、外部依赖或签名；不执行这些内容，导出时将重建文档。')
   const { paragraphStyle, numbering } = wordStyles(parts)
+  const images: WordImage[] = []
+  const {image} = wordParts(parts, warnings)
+  function pictures(before: Line[], after: Line[]): Picture | undefined {
+    if (legacy) return
+    return (node, leading) => {
+      const embedded = image('word/document.xml', node)
+      if (!embedded) {
+        warnings.add('部分图表、图形或外部图片无法在正文中显示，请查看原件。')
+        return
+      }
+      images.push(embedded)
+      const target = leading ? before : after
+      target.push({text: `% margin-image:${images.length}`})
+    }
+  }
   const {displays, refs, scope, headings} = wordEquations(body, parts, warnings, paragraphStyle)
   const head: Line[] = [{ text: scope.startsWith('chapter') ? '\\documentclass{ctexbook}' : '\\documentclass{ctexart}' }, { text: '\\usepackage{amsmath}' }]
   if (scope.endsWith('section')) head.push({text: '\\numberwithin{equation}{section}'})
   const lines: Line[] = []
   let list = ''
   let listId = ''
+  const counts = new Map<string, number[]>()
   function endList() {
     if (list) lines.push({ text: `\\end{${list}}` }, { text: '' })
     list = ''
@@ -489,7 +566,10 @@ export function readWord(data: Uint8Array) {
       }
       if (el.localName === 'tbl') {
         endList()
-        for (const line of table(el, warnings, refs)) lines.push(line)
+        const extra: Line[] = []
+        for (const line of table(el, warnings, refs, paragraphStyle, pictures(extra, extra))) lines.push(line)
+        if (extra.length) warnings.add('单元格内的图片在表格后依次显示。')
+        for (const line of extra) lines.push(line)
         lines.push({ text: '' })
         continue
       }
@@ -500,8 +580,9 @@ export function readWord(data: Uint8Array) {
         continue
       }
       if (el.localName !== 'p') continue
-      let line = displays.get(el) ?? paragraph(el, warnings, refs)
-      if (!line.text.trim()) continue
+      const before: Line[] = [], after: Line[] = []
+      let line = displays.get(el) ?? paragraph(el, warnings, refs, pictures(before, after))
+      if (!line.text.trim() && !before.length && !after.length) continue
       const props = child(el, 'pPr')
       const paragraphFormat = paragraphStyle(props)
       const { num, pageBreakBefore } = paragraphFormat
@@ -511,24 +592,45 @@ export function readWord(data: Uint8Array) {
         endList()
         lines.push({ text: '\\newpage' })
       }
-      if (!level && numId && numId !== '0') {
-        const index = attr(child(num, 'ilvl')) || '0'
-        const { format } = numbering(numId, index)
+      lines.push(...before)
+      if (!line.text.trim()) {lines.push(...after); continue}
+      if (numId && numId !== '0' && (!legacy || !level)) {
+        const index = attr(child(num, 'ilvl')) || '0', depth = /^[0-8]$/.test(index) ? +index : 0
+        const { format, start, level: spec } = numbering(numId, index)
         const next = format && format !== 'bullet' ? 'enumerate' : 'itemize'
-        if (index !== '0') warnings.add('多级列表已展开为单级，编号与缩进请核对。')
-        if (list !== next || listId !== numId) {
+        const values = counts.get(numId) ?? []
+        values.length = depth + 1
+        values[depth] = (values[depth] ?? (/^\d{1,8}$/.test(start) ? +start : 1) - 1) + 1
+        counts.set(numId, values)
+        const fallback = next === 'enumerate' ? '%1.' : '•'
+        const template = attr(child(spec, 'lvlText')).slice(0, 100)
+        const pattern = !template || template === '●' || /[\u0000-\u001f\uF000-\uF8FF\\{}]/.test(template) ? fallback :
+          template.replace(/%([1-9])/g, (_, n) => +n === depth + 1 ? '%1' : String(values[+n - 1] ?? 1))
+        if (format && !['decimal', 'bullet', 'none'].includes(format)) warnings.add('部分自定义列表编号按数字近似显示。')
+        const id = legacy ? numId : `${numId}:${index}`
+        if (level) {
           endList()
-          list = next
-          listId = numId
-          lines.push({ text: `\\begin{${list}}` })
+          if (format !== 'none') lines.push({text: `% margin-number:${pattern.replaceAll('%1', String(values[depth]))}`})
+        } else {
+          if (list !== next || listId !== id) {
+            endList()
+            list = next
+            listId = id
+            const hint = !legacy && (depth || values[depth] !== 1 || pattern !== fallback)
+              ? `% margin-list:${depth}:${values[depth]}:${pattern}` : ''
+            lines.push({text: `\\begin{${list}}${hint}`})
+          }
+          // A leading [label], overlay or * in Word is ordinary text. Protect it
+          // from the TeX parser's optional argument syntax.
+          const prefix = !legacy && /^\s*[\[<*]/.test(line.text) ? '\\item \\mbox{}' : '\\item '
+          lines.push(wrap(line, prefix), ...after)
+          continue
         }
-        lines.push(wrap(line, '\\item '))
-        continue
       }
       endList()
       if (!lines.length && (style === 'title' || style === '标题')) {
         head.push(wrap(line, '\\title{', '}'), { text: '\\date{}' })
-        lines.push({ text: '\\maketitle' }, { text: '' })
+        lines.push({ text: '\\maketitle' }, ...after, { text: '' })
         continue
       }
       const command = headings.get(el)
@@ -538,7 +640,7 @@ export function readWord(data: Uint8Array) {
         const command = ['section', 'subsection', 'subsubsection'][Math.min(3, +level) - 1]
         line = wrap(line, `\\${command}{`, '}')
       }
-      lines.push(line, { text: '' })
+      lines.push(line, ...after, { text: '' })
     }
   }
   collect(body)
@@ -546,7 +648,7 @@ export function readWord(data: Uint8Array) {
   if (!lines.length) warnings.add('未找到可编辑的 Word 正文，请检查原件是否只有图片或嵌入内容。')
   const all = [...head, { text: '\\begin{document}' }, ...lines, { text: '\\end{document}' }, { text: '' }]
   if (all.reduce((n, row) => n + row.text.length + 1, 0) > 2_000_000) throw new Error('Word 转换后的正文超过 200 万字符，请拆分后导入。')
-  return { source: all.map(l => l.text).join('\n'), lines: all, warnings: [...warnings], active, parts, doc }
+  return { source: all.map(l => l.text).join('\n'), lines: all, images, warnings: [...warnings], active, parts, doc }
 }
 
 /** Prepare an all-or-nothing patch. The source describes only the editable projection of
@@ -559,9 +661,13 @@ export async function patchWord(word: ReturnType<typeof readWord>, source: strin
   function plan(line: Line, edited: string, cell = false): boolean {
     if (edited === line.text) return true
     if (line.cells) {
-      if (!edited.endsWith(' \\\\')) return false
-      const values = edited.slice(0, -3).split(' & ')
-      return values.length === line.cells.length && line.cells.every((cell, i) => plan(cell, values[i], true))
+      const values = wordFields(edited)
+      return !!values && values.length === line.cells.length && line.cells.every((cell, i) => plan(cell, values[i], true))
+    }
+    if (line.parts) {
+      const {separator, lines} = line.parts
+      const values = edited.split(separator)
+      return values.length === lines.length && lines.every((p, i) => plan(p, values[i], true))
     }
     if (cell && !edited && line.region) {
       for (const r of children(line.region.paragraph, 'r')) {
@@ -582,7 +688,7 @@ export async function patchWord(word: ReturnType<typeof readWord>, source: strin
       return true
     }
     const value = range && literal(payload)
-    if (range && value) {
+    if (range && value !== undefined && (value || cell)) {
       mutations.push(() => setText(range.node, value))
       return true
     }

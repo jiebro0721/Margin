@@ -10,12 +10,13 @@ const gunzip = promisify(require('node:zlib').gunzip)
 const MiB = 1024 * 1024
 const WINDOWS = process.platform === 'win32'
 const ENGINES = new Set(['pdflatex', 'xelatex', 'lualatex'])
-const TEXT = new Set('tex ltx sty cls clo def bib bst bbl bbx cbx lbx dtx tikz pgf csv dat txt'.split(' '))
+const TEXT = new Set('tex ltx sty cls clo def cfg fd ldf ist bib bst bbl bbx cbx lbx dtx tikz pgf csv dat txt'.split(' '))
 const BINARY = {
   png: /^\x89PNG\r\n\x1a\n/, jpg: /^\xff\xd8\xff/, jpeg: /^\xff\xd8\xff/, pdf: /^%PDF-/,
   otf: /^(?:OTTO|\x00\x01\x00\x00)/, ttf: /^(?:true|\x00\x01\x00\x00)/, ttc: /^ttcf/,
 }
 const OUT = '_margin_build'
+const INPUT = '_margin_src'
 const PDF = `${OUT}/margin.pdf`
 const SYNC = `${OUT}/margin.synctex.gz`
 const CANCELLED = '编译已取消。'
@@ -35,29 +36,57 @@ function hasOnly(value, names) {
 function relativeName(name) {
   if (typeof name !== 'string' || name.length > 220 || !name.isWellFormed()) throw new TexError('工程路径无效。')
   const parts = name.split(/[\\/]/)
-  if (parts.length > 16 || parts[0].toLowerCase() === OUT || parts.some(part =>
-    !part || part !== part.trim() || part.endsWith('.') || /[<>:"|?*\x00-\x1f\x7f]/.test(part)
+  if (parts.length > 16 || parts.some(part =>
+    !part || part.toLowerCase() === OUT || part.toLowerCase() === INPUT
+    || part !== part.trim() || part.endsWith('.') || /[<>:"|?*\x00-\x1f\x7f]/.test(part)
     || /^(?:con|prn|aux|nul|conin\$|conout\$|com[\d¹²³]|lpt[\d¹²³]) *(?:\.|$)/i.test(part))) {
     throw new TexError('请使用工程内的相对路径，不能含父目录、设备名或保留字符。')
   }
   return parts.join('/')
 }
 
-// Catch literal out-of-project references early. TeX can compute file names at
-// runtime. These checks and the child environment are for trusted sources only.
-function checkReferences(file, text) {
-  const reference = /%[^\r\n]*|\\[%\\]|\\(?:input|include|subfile|includegraphics|includepdf|lstinputlisting|verbatiminput|InputIfFileExists|IfFileExists|usepackage|documentclass|bibliography|addbibresource)\b\*?|\\open(?:in|out)\s*\d*\s*=?/g
+const sourceKey = name => WINDOWS ? name.toLowerCase() : name
+
+// TeX resolves paths from the job directory, even inside an included file. Its
+// restricted file mode can reject any '..', including one within the snapshot.
+// Only remap known inputs in the staged copy, never turn off restricted mode.
+function stageReferences(file, text, entryDir, inputs) {
+  const reference = /%[^\r\n]*|\\[%\\]|\\(?:input(?!@path)|include|subfile|includegraphics|includepdf|lstinputlisting|verbatiminput|InputIfFileExists|IfFileExists|usepackage|RequirePackage|documentclass|LoadClass|bibliography|addbibresource)\b\*?|\\open(?:in|out)\s*(?:\d+|\\[A-Za-z@]+)?\s*=?|[{=]\s*"?(?=\.{1,2}\/)/g
+  let result = '', offset = 0
   for (const match of text.matchAll(reference)) {
-    if (match[0].startsWith('%') || match[0].length === 2) continue
+    if (match.index < offset || /^%|^\\[%\\]/.test(match[0])) continue
     const start = match.index + match[0].length
-    const arg = text.slice(start, start + 4096).trimStart().replace(/^\[[^\]]*\]\s*/, '')
-    const name = (arg.startsWith('{') ? arg.slice(1).split('}', 1)[0] : arg.split(/[\s%]/, 1)[0])
-      .trim().replace(/^"/, '')
-    if (!/^(?:\/|\\\\|[a-z]:|[~|])|(?:^|[\\/])\.\.(?:[\\/]|$)/i.test(name)) continue
-    throw new TexError('文件引用超出工程范围，请改用工程内的相对路径。', {
-      file, line: text.slice(0, match.index).split('\n').length,
-    })
+    const raw = text.slice(start, start + 4096)
+    const arg = raw.trimStart().replace(/^\[[^\]]*\]\s*/, '')
+    // Also cover file-font Path=, nested path lists and template macros. A
+    // computed suffix (e.g. a macro giving an image name) stays untouched.
+    const implicit = !match[0].startsWith('\\')
+    let token
+    if (implicit) token = arg.split(/[{}\\,#%"\]\r\n]/, 1)[0]
+    else if (arg.startsWith('{')) token = arg.slice(1).split('}', 1)[0]
+    else if (arg.startsWith('"')) token = arg.slice(1).split('"', 1)[0]
+    else token = arg.split(/[\s%]/, 1)[0]
+    const name = token.trim().replace(/^"|"$/g, '')
+    const restricted = /^(?:\/|\\\\|[a-z]:|[~|])|(?:^|[\\/])\.\.(?:[\\/]|$)/i.test(name)
+    if (!restricted && !name.startsWith('./')) continue
+    let target = path.posix.join(entryDir, name)
+    if (!restricted) {
+      // Explicit './' bypasses TeX's search path. Preserve it if the file
+      // exists locally, otherwise support an exact legacy root-relative input.
+      if (match[0].startsWith('\\openout') || inputs.has(sourceKey(target))) continue
+      target = path.posix.normalize(name)
+      if (entryDir === '.' || !inputs.has(sourceKey(target))) continue
+    } else if (entryDir === '.' || !/^(?:\.\/)*\.\.\//.test(name) || name.includes('\\')
+      || /^\.\.(?:\/|$)/.test(target) || match[0].startsWith('\\openout') || !inputs.has(sourceKey(target))) {
+      throw new TexError('文件引用超出工程范围或不在快照中，请改用工程内的相对路径。', {
+        file, line: text.slice(0, match.index).split('\n').length,
+      })
+    }
+    const index = start + raw.length - arg.length + arg.indexOf(name)
+    result += text.slice(offset, index) + INPUT + '/' + (target === './' ? '' : target)
+    offset = index + name.length
   }
+  return offset ? result + text.slice(offset) : text
 }
 
 function snapshot(request) {
@@ -65,11 +94,11 @@ function snapshot(request) {
     throw new TexError('编译请求无效，请选择支持的 TeX 引擎，不要附带命令行参数。')
   }
   const entry = relativeName(request.entry)
-  if (!/\.tex$/i.test(entry) || entry.split('/').some(part => /^[-&%]/.test(part)) || /[{}#$^%]/.test(entry)) {
-    throw new TexError('请选择有效的 .tex 主文件，文件名不能以参数符号开头。')
+  if (!/\.(?:tex|ltx)$/i.test(entry) || entry.split('/').some(part => /^[-&%]/.test(part)) || /[{}#$^%]/.test(entry)) {
+    throw new TexError('请选择有效的 .tex 或 .ltx 主文件，文件名不能以参数符号开头。')
   }
-  if (!Array.isArray(request.files) || !request.files.length || request.files.length > 512) {
-    throw new TexError('工程必须包含 1 至 512 个文件。')
+  if (!Array.isArray(request.files) || !request.files.length || request.files.length > 2048) {
+    throw new TexError('工程必须包含 1 至 2048 个文件。')
   }
   const files = new Map()
   const names = new Set()
@@ -99,7 +128,7 @@ function snapshot(request) {
       throw new TexError('文件类型或内容格式不受支持，请为文本提供 text，为图片、PDF 和字体提供 base64。')
     }
     size += Buffer.byteLength(data)
-    if (size > 64 * MiB) throw new TexError('工程总大小不能超过 64 MiB。')
+    if (size > 224 * MiB) throw new TexError('工程总大小不能超过 224 MiB。')
     files.set(file, data)
   }
   if (!sources.has(entry)) throw new TexError('快照中找不到指定的主文件。')
@@ -113,23 +142,45 @@ function snapshot(request) {
   if (request.engine === 'lualatex' && /^\uFEFF?%&/.test(files.get(entry))) {
     throw new TexError('LuaLaTeX 主文件不能在首行指定其他编译格式。', { file: entry, line: 1 })
   }
-  for (const file of sources) checkReferences(file, files.get(file))
-  return { engine: request.engine, entry, files, sources }
+  const entryDir = path.posix.dirname(entry)
+  const inputs = new Set(['./'])
+  for (const file of files.keys()) {
+    inputs.add(sourceKey(file))
+    inputs.add(sourceKey(file.slice(0, -path.posix.extname(file).length)))
+    for (let dir = path.posix.dirname(file); dir !== '.'; dir = path.posix.dirname(dir)) inputs.add(sourceKey(dir + '/'))
+  }
+  for (const file of sources) files.set(file, stageReferences(file, files.get(file), entryDir, inputs))
+  return { engine: request.engine, entry, entryDir, files, sources }
 }
 
-async function stage(root, files, signal) {
+async function stage(build, project, signal) {
+  const { root, sourceRoot, cwd } = build
+  const output = path.join(cwd, OUT)
   // Mirror subdirectories under the separate output tree for \\include's .aux files.
-  const dirs = new Set(['.'])
-  for (const file of files.keys()) dirs.add(path.posix.dirname(file))
+  const dirs = new Set([output])
+  const baseline = new Map()
+  for (const [file, data] of project.files) {
+    const dest = path.join(sourceRoot, file)
+    const dir = path.dirname(dest)
+    dirs.add(dir)
+    dirs.add(path.join(output, path.dirname(file)))
+    if (cwd !== root) {
+      dirs.add(path.join(output, INPUT, path.dirname(file)))
+      const relative = path.relative(cwd, dir)
+      if (!relative.startsWith('..' + path.sep) && relative !== '..') dirs.add(path.join(output, relative))
+    }
+    baseline.set(sourceKey(dest), Buffer.byteLength(data))
+  }
   for (const dir of dirs) {
     signal.throwIfAborted()
-    await fs.mkdir(path.join(root, dir), { recursive: true })
-    await fs.mkdir(path.join(root, OUT, dir), { recursive: true })
+    await fs.mkdir(dir, { recursive: true })
+    for (let d = dir; d !== root && !baseline.has(sourceKey(d)); d = path.dirname(d)) baseline.set(sourceKey(d), 0)
   }
-  for (const [file, data] of files) {
+  for (const [file, data] of project.files) {
     signal.throwIfAborted()
-    await fs.writeFile(path.join(root, file), data, { flag: 'wx', mode: 0o600, signal })
+    await fs.writeFile(path.join(sourceRoot, file), data, { flag: 'wx', mode: 0o600, signal })
   }
+  return baseline
 }
 
 // Resolve only native executables on the host's absolute PATH, before running
@@ -148,13 +199,20 @@ async function executable(name, preferred) {
   }
 }
 
-function environment(program, root) {
+function environment(program, { root, sourceRoot }) {
   // In particular, do not inherit TEXINPUTS, SYNCTEX_EDITOR or SYNCTEX_VIEWER.
   const env = {
     PATH: path.dirname(program), TMP: root, TEMP: root, TMPDIR: root,
     openin_any: 'p', openout_any: 'p', shell_escape: 'f', max_print_line: '2048',
     MIKTEX_CORE_ALLOWUNSAFEINPUTFILES: 'false', MIKTEX_CORE_ALLOWUNSAFEOUTPUTFILES: 'false',
     MIKTEX_CORE_SHELLCOMMANDMODE: 'Forbidden', MIKTEX_MPM_AUTOINSTALL: '0',
+  }
+  if (sourceRoot && sourceRoot !== root) {
+    // Resolve ordinary inputs beside the entry first. The private INPUT prefix
+    // is rooted one level higher, then allow legacy project-root references.
+    // The empty final component retains the distribution's default paths.
+    const dirs = ['.', root, sourceRoot, ''].join(path.delimiter)
+    env.TEXINPUTS = env.TEXPICTS = env.TTFONTS = env.OPENTYPEFONTS = dirs
   }
   for (const key of ['SystemRoot', 'WINDIR', 'COMSPEC', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE',
     'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'HOME', 'LANG']) {
@@ -177,12 +235,12 @@ function killTree(child) {
   killer.on('close', code => { if (code !== 0) child.kill('SIGKILL') })
 }
 
-function execute(program, args, root, controller) {
+function execute(program, args, build, controller) {
   const { signal } = controller
   signal.throwIfAborted()
   return new Promise((resolve, reject) => {
     const child = spawn(program, args, {
-      cwd: root, env: environment(program, root), stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: build.cwd ?? build.root, env: environment(program, build), stdio: ['ignore', 'pipe', 'pipe'],
       shell: false, windowsHide: true, detached: !WINDOWS,
     })
     const stop = () => killTree(child)
@@ -207,21 +265,22 @@ function execute(program, args, root, controller) {
 }
 
 // A periodic budget check bounds ordinary runaway builds. It is not a disk quota.
-async function checkOutput(root) {
-  const dirs = [path.join(root, OUT)]
+async function checkOutput(root, baseline) {
+  const dirs = [root]
   let count = 0
   let size = 0
   while (dirs.length) {
     const dir = dirs.pop()
     for await (const entry of await fs.opendir(dir)) {
-      if (++count > 4096) throw new TexError('编译产生了过多文件，已停止。')
       const file = path.join(dir, entry.name)
+      const initial = baseline.get(sourceKey(file))
+      if (initial === undefined && ++count > 4096) throw new TexError('编译产生了过多文件，已停止。')
       if (entry.isDirectory()) dirs.push(file)
       else if (entry.isFile()) {
         const stat = await fs.lstat(file).catch(error => {
           if (error.code !== 'ENOENT') throw error
         })
-        size += stat?.size ?? 0
+        size += Math.max(0, (stat?.size ?? 0) - (initial ?? 0))
         if (size > 128 * MiB) throw new TexError('编译输出超过 128 MiB，已停止。')
       } else throw new TexError('编译目录中出现了非普通文件。')
     }
@@ -255,9 +314,14 @@ async function readOutput(root, name, limit) {
 
 function knownSource(build, name) {
   // Resolve syntactically, never open a file named by the compiler or SyncTeX.
-  const absolute = path.resolve(build.root, name.replaceAll('\\', '/'))
-  const relative = path.relative(build.root, absolute).split(path.sep).join('/')
-  return build.sources.get(WINDOWS ? relative.toLowerCase() : relative)
+  const value = name.replaceAll('\\', '/')
+  for (const from of [build.cwd, build.sourceRoot, build.root]) {
+    const absolute = path.resolve(from, value)
+    const relative = path.relative(build.sourceRoot, absolute).split(path.sep).join('/')
+    const file = build.sources.get(sourceKey(relative))
+    if (file) return file
+    if (path.isAbsolute(value)) break
+  }
 }
 
 function diagnostic(build, output) {
@@ -272,14 +336,15 @@ function diagnostic(build, output) {
     detail ||= match[3]
     break
   }
-  const missing = /File [`'“]([^'’”`\r\n]+)['’”`] not found/i.exec(detail || '')
+  detail = displayLog(detail || '', build)
+  const missing = /File [`'“]([^'’”`\r\n]+)['’”`] not found/i.exec(detail)
   if (missing) return new TexError(`缺少 ${missing[1]}，请检查工程文件或本机 TeX 宏包。`, location)
   if (/Undefined control sequence/i.test(detail)) return new TexError('遇到未定义的命令，请检查拼写和所用宏包。', location)
   return new TexError(detail ? `编译失败，${detail.slice(0, 240)}` : 'TeX 编译失败，请检查编译日志。', location)
 }
 
-function displayLog(text, root) {
-  for (const [dir, alias] of [[root, '.'], [os.homedir(), '~']]) {
+function displayLog(text, { root, sourceRoot }) {
+  for (const [dir, alias] of [[sourceRoot, '.'], [root, '.'], [os.homedir(), '~']]) {
     if (dir && dir !== path.parse(dir).root) text = text.replaceAll(dir, alias).replaceAll(dir.replaceAll('\\', '/'), alias)
   }
   return text.length > 65536 ? `（日志已截取末尾）\n${text.slice(-65536)}` : text
@@ -291,36 +356,38 @@ async function compile(build, project, controller) {
   if (!program) throw new TexError(`找不到 ${project.engine}，请检查本机 TeX 安装和 PATH。`)
   signal.throwIfAborted()
   build.root = await fs.mkdtemp(path.join(os.tmpdir(), 'margin-tex-'))
-  build.sources = new Map([...project.sources].map(file => [WINDOWS ? file.toLowerCase() : file, file]))
-  const version = await execute(program, ['--version'], build.root, controller)
+  build.sources = new Map([...project.sources].map(file => [sourceKey(file), file]))
+  const version = await execute(program, ['--version'], build, controller)
   const miktex = /MiKTeX/i.test(version.output)
   if (version.code || (!miktex && !/TeX Live/i.test(version.output))) {
     throw new TexError('无法识别本机 TeX 发行版，请使用 MiKTeX 或 TeX Live。')
   }
   const lua = project.engine === 'lualatex'
+  build.sourceRoot = project.entryDir === '.' ? build.root : path.join(build.root, INPUT)
+  build.cwd = path.join(build.sourceRoot, project.entryDir)
   const args = [
     ...(miktex ? ['--disable-installer'] : []),
     ...(lua ? ['--safer', '--nosocket'] : [miktex ? '-dont-parse-first-line' : '-no-parse-first-line']),
     ...(miktex && !lua ? ['-max-print-line=2048'] : []),
     '-no-shell-escape', '-synctex=1', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
-    '-jobname=margin', `-output-directory=${OUT}`, `./${project.entry}`,
+    '-jobname=margin', `-output-directory=${OUT}`, `./${path.posix.basename(project.entry)}`,
   ]
-  await stage(build.root, project.files, signal)
+  const baseline = await stage(build, project, signal)
   project.files.clear()
   let scan
   const monitor = setInterval(() => {
-    scan ??= checkOutput(build.root).catch(error => controller.abort(error)).finally(() => { scan = undefined })
+    scan ??= checkOutput(build.root, baseline).catch(error => controller.abort(error)).finally(() => { scan = undefined })
   }, 500)
   try {
     for (let pass = 1; pass <= 2; pass++) {
-      const { code, output } = await execute(program, args, build.root, controller)
-      const text = displayLog(output, build.root)
+      const { code, output } = await execute(program, args, build, controller)
+      const text = displayLog(output, build)
       build.log += `第 ${pass} 遍 · ${project.engine}\n${text}\n`
-      if (code !== 0) throw diagnostic(build, text)
-      await checkOutput(build.root)
+      if (code !== 0) throw diagnostic(build, output)
+      await checkOutput(build.root, baseline)
       if (pass === 1) {
         // Preserve cross-reference data, but never publish a first-pass PDF or index.
-        for (const output of [PDF, SYNC]) await fs.rm(path.join(build.root, output), { force: true })
+        for (const output of [PDF, SYNC]) await fs.rm(path.join(build.cwd, output), { force: true })
       }
     }
   } finally {
@@ -328,7 +395,7 @@ async function compile(build, project, controller) {
     await scan
   }
   signal.throwIfAborted()
-  const pdf = await readOutput(build.root, PDF, 64 * MiB).catch(error => {
+  const pdf = await readOutput(build.cwd, PDF, 64 * MiB).catch(error => {
     if (error.code === 'ENOENT') throw new TexError('没有生成 PDF，请检查文稿是否有可排版的内容。')
     throw error
   })
@@ -341,7 +408,7 @@ async function compile(build, project, controller) {
 async function syncIndex(build, program) {
   const tool = await executable('synctex', path.dirname(program))
   if (!tool) return
-  const bytes = await readOutput(build.root, SYNC, 16 * MiB)
+  const bytes = await readOutput(build.cwd, SYNC, 16 * MiB)
   const contents = await gunzip(bytes, { maxOutputLength: 64 * MiB })
   const tags = new Map()
   // The CLI expects the exact spelling recorded by TeX (absolute in MiKTeX).
@@ -363,7 +430,7 @@ async function locate(build, request, controller) {
   if (forward) {
     if (!hasOnly(request, ['action', 'buildId', 'file', 'line', 'column'])
       || !index(request.line) || !(request.column === 0 || index(request.column))) return []
-    const tag = tags.get(knownSource(build, relativeName(request.file)))
+    const tag = tags.get(build.sources.get(sourceKey(relativeName(request.file))))
     if (!tag) return []
     args = ['view', '-i', `${request.line}:${request.column}:${tag}`, '-o', PDF]
   } else {
@@ -371,7 +438,7 @@ async function locate(build, request, controller) {
       || !index(request.page) || !point(request.x) || !point(request.y)) return []
     args = ['edit', '-o', `${request.page}:${request.x}:${request.y}:${PDF}`]
   }
-  const { code, output } = await execute(tool, args, build.root, controller)
+  const { code, output } = await execute(tool, args, build, controller)
   if (code !== 0) return []
   const pattern = forward ? /^Page:(\d+)\r?\nx:([\d.]+)\r?\ny:([\d.]+)/gm
     : /^Input:(.+)\r?\nLine:(\d+)\r?\nColumn:(-?\d+)/gm
@@ -418,7 +485,7 @@ function createTexEngine() {
     const build = { id: randomUUID(), log: '', queries: new Set() }
     const { controller } = task
     const { signal } = controller
-    const timer = setTimeout(() => controller.abort(new TexError('编译超过 60 秒，已停止。')), 60_000)
+    const timer = setTimeout(() => controller.abort(new TexError('编译超过 180 秒，已停止。')), 180_000)
     try {
       if (previous) await previous.promise
       signal.throwIfAborted()

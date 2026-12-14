@@ -1,26 +1,30 @@
-import { byteLimit, decodeProject, newProject, toBase64 } from '../core/project.ts'
+import { byteLimit, projectByteLimit, decodeProject, newProject, toBase64 } from '../core/project.ts'
 import { openTab } from '../core/workspace.ts'
 import { escapeTex } from '../core/tex.ts'
 import type { DesktopDocument, DesktopFile } from '../desktop.d.ts'
 import type { ImportResult } from '../core/model.ts'
 
-export const fileTypes = '.margin,.tex,.txt,.docx,.pdf,.pptx'
+export const fileTypes = '.margin,.zip,.tex,.ltx,.txt,.docx,.pdf,.pptx'
+function checkSize(name: string, length: number) {
+  const limit=/\.margin$/i.test(name)?projectByteLimit:/\.zip$/i.test(name)?240*1024**2:byteLimit
+  if (length>limit) throw Error(`文件太大，目前限 ${limit/1024**2} MiB。`)
+}
 export function cleanName(name: string) {
   return name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 140).trim().replace(/[. ]+$/, '') || '未命名'
 }
 export async function readLocal(file: File): Promise<DesktopDocument> {
-  if (file.size > byteLimit) throw Error('文件太大，目前限 64 MiB。')
+  checkSize(file.name,file.size)
   return {data: new Uint8Array(await file.arrayBuffer()), name: file.name}
 }
 
 export async function importFile({name, data, handle, digest}: DesktopDocument) {
   const extension = name.split('.').pop()?.toLowerCase()
-  if (data.byteLength > byteLimit) throw Error('文件太大，目前限 64 MiB。')
+  checkSize(name,data.byteLength)
   if (extension === 'margin') return openTab(decodeProject(data), {name, handle, digest}, true)
   const title = cleanName(name.replace(/\.[^.]+$/, ''))
   let imported: ImportResult
   switch (extension) {
-    case 'tex':
+    case 'ltx': case 'tex':
     case 'txt': {
       let source: string
       try { source = new TextDecoder('utf-8', {fatal: true}).decode(data) }

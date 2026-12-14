@@ -26,6 +26,8 @@
 .build-list button[aria-pressed=true],.build-list button:hover{color:var(--teal);background:#e1f0ea}
 .build-list button[aria-pressed=true] svg{color:inherit}
 .build-list button small{margin-left:auto;font-size:11px;color:var(--teal);flex:none}
+.build-list span em{display:block;font:11px/1.6 Consolas,monospace;color:#64737c;direction:rtl;overflow:hidden;text-overflow:ellipsis}
+.build-filter{margin:9px 9px 0;border-radius:6px;min-width:0;font-size:12px;width:auto}
 .build-template{margin:10px;justify-content:center}
 .build-new{padding:10px;gap:3px}
 .build-new input{min-width:0;font-size:12px}

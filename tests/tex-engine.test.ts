@@ -39,7 +39,8 @@ test('rejects paths, aliases, ambiguous file contents and CLI options before sta
   const { engine, dir } = await fixture(t)
   for (const name of ['../a.tex', 'a/../../b.tex', 'C:/a.tex', 'C:main.tex', '/abs.tex', '\\\\share\\a.tex',
     'a\\..\\b.tex', 'd//a.tex', './a.tex', 'a\0b.tex', 'a:stream.tex', 'NUL.tex', 'd/COM1.tex', 'd./a.tex',
-    '_MARGIN_BUILD/a.tex', '-draft.tex', '&format.tex', 'entry.tex ', 'main.pdf']) {
+    '_MARGIN_BUILD/a.tex', 'nested/_margin_build/a.tex', 'nested/_margin_src/a.tex',
+    '-draft.tex', '&format.tex', 'entry.tex ', 'main.pdf']) {
     const result = await engine.run({ ...request, entry: name, files: [{ ...main, path: name }] })
     assert.equal(result.ok, false, name)
     assert.match(result.error, /文件|路径|目录/, name)
@@ -67,13 +68,15 @@ test('rejects paths, aliases, ambiguous file contents and CLI options before sta
 test('bounds file count and decoded bytes, including multibyte text', async t => {
   const { engine } = await fixture(t)
   const full = 'a'.repeat(8 * 1024 * 1024)
-  const count = await engine.run({ ...request, files: Array(513).fill(main) })
-  assert.match(count.error, /512/)
+  const count = await engine.run({ ...request, files: Array(2049).fill(main) })
+  assert.match(count.error, /2048/)
   const big = await engine.run({ ...request, files: [{ ...main, text: '文'.repeat(3 * 1024 * 1024) }] })
   assert.match(big.error, /8 MiB/)
   const aggregate = await engine.run({ ...request, files: [main,
-    ...Array.from({ length: 8 }, (_, n) => ({ path: `source${n}.tex`, text: full }))] })
-  assert.match(aggregate.error, /64 MiB/)
+    ...Array.from({ length: 28 }, (_, n) => ({ path: `source${n}.tex`, text: full }))] })
+  assert.match(aggregate.error, /224 MiB/)
+  const asset = await engine.run({ ...request, files: [main, { path: 'doc.pdf', base64: 'A'.repeat(45 * 1024 * 1024) }] })
+  assert.match(asset.error, /32 MiB/)
 })
 
 test('reports literal out-of-project references without starting a compiler', async t => {
@@ -87,6 +90,23 @@ test('reports literal out-of-project references without starting a compiler', as
   assert.deepEqual(await readdir(dir), [])
 })
 
+test('nested jobs still reject escaping, unknown and output paths before staging', async t => {
+  const { engine, dir } = await fixture(t)
+  const entry = 'draft/part/main.tex'
+  for (const ref of ['\\input{../../../other}', '\\input{../../missing}', '\\include{/other}',
+    '\\includegraphics[width=1cm]{../../../../image.png}', '\\RequirePackage{C:/other}',
+    '\\input{..\\..\\common}', '\\openout1=../../common.tex', '\\graphicspath{{../../../pics/}}',
+    '\\setmainfont[Path=../../../fonts/]{test.ttf}', '\\input{../../../}', '\\openout\\writer=../../common.tex']) {
+    const result = await engine.run({ ...request, entry, files: [
+      { path: entry, text: `% example\n${ref}` }, { path: 'common.tex', text: 'Existing.' },
+      { path: '...tex', text: 'Existing.' },
+    ] })
+    assert.match(result.error, /工程范围/, ref)
+    assert.deepEqual([result.file, result.line], [entry, 2])
+  }
+  assert.deepEqual(await readdir(dir), [])
+})
+
 test('a missing local installation and a disposed window return structured failures', async t => {
   const { engine } = await fixture(t)
   const original = process.env.PATH
@@ -95,6 +115,10 @@ test('a missing local installation and a disposed window return structured failu
     const result = await engine.run(request)
     assert.equal(result.ok, false)
     assert.match(result.error, /找不到 pdflatex/)
+    const full = 'a'.repeat(8 * 1024 * 1024)
+    const files = Array.from({ length: 2048 }, (_, i) => ({ path: `doc${i}.tex`, text: i < 28 ? full : '' }))
+    const largest = await engine.run({ ...request, entry: files[0].path, files })
+    assert.match(largest.error, /找不到 pdflatex/)
   } finally {
     if (original === undefined) delete process.env.PATH
     else process.env.PATH = original
@@ -102,6 +126,68 @@ test('a missing local installation and a disposed window return structured failu
   await Promise.all([engine.dispose(), engine.dispose()])
   assert.match((await engine.run(request)).error, /关闭/)
   assert.deepEqual(await engine.run({ action: 'forward', buildId: '', file: main.path, line: 1, column: 0 }), [])
+})
+
+test('a nested entry prefers its directory, can share parent assets and keeps project-root inputs', async t => {
+  if (!hasTool('xelatex') || !hasTool('synctex')) return t.skip('xelatex and synctex required')
+  const { engine, dir } = await fixture(t)
+  const entry = 'volumes/language/main.ltx'
+  const local = 'volumes/language/parts/chapter.tex'
+  const shared = 'volumes/shared/chapter.tex'
+  const root = 'from-root/chapter.tex'
+  const text = String.raw`\documentclass{local}
+\usepackage{graphicx}
+\usepackage{styles/headings}
+\graphicspath{{../../figures/}}
+\begin{document}
+\includegraphics[width=1cm]{dot.png}
+\include{parts/chapter}
+\input{../shared/chapter}
+\newpage
+\input{from-root/chapter}
+\input ../../extra
+\makeatletter\def\input@path{{../../from-root/}}\makeatother
+\input{./from-root/more}
+\end{document}`
+  const files = [
+    { path: entry, text },
+    { path: 'local.cls', text: '\\WrongClass' },
+    { path: 'volumes/language/local.cls', text: '\\ProvidesClass{local}\n\\LoadClass{article}' },
+    { path: 'volumes/language/styles/headings.sty', text: '\\ProvidesPackage{headings}' },
+    { path: 'figures/dot.png', base64: png },
+    { path: 'parts/chapter.tex', text: '\\WrongChapter' },
+    { path: local, text: 'Local.\\par\nLocal paragraph.\\par' },
+    { path: shared, text: 'Shared.\\par\nShared paragraph.\\par' },
+    { path: root, text: 'Root.\\par\nRoot paragraph.\\par' },
+    { path: 'from-root/more.tex', text: 'More from root.' },
+    { path: 'extra.tex', text: 'More.' },
+    ...['cfg', 'fd', 'ldf', 'ist', 'bst', 'tikz', 'pgf', 'code.tex', 'ltx'].map(ext => ({ path: `support/extra.${ext}`, text: '' })),
+  ]
+  const compile = { ...request, engine: 'xelatex', entry, files }
+  const result = await engine.run(compile)
+  assert.equal(result.ok, true, result.log)
+  assert.equal(result.synctex, true, result.log)
+  assert.equal(files[0].text, text)
+  assert.ok(!result.log.includes(dir))
+  const forward = { action: 'forward', buildId: result.buildId, line: 2, column: 0 }
+  for (const [file, page] of [[local, 2], [shared, 3], [root, 4]] as const) {
+    const points = await engine.run({ ...forward, file })
+    assert.equal(points[0]?.page, page, file)
+    const hits = await engine.run({ action: 'inverse', buildId: result.buildId, ...points[0] })
+    assert.deepEqual([hits[0]?.file, hits[0]?.line], [file, 2])
+  }
+  assert.deepEqual(await engine.run({ ...forward, file: 'parts/chapter.tex' }), [])
+  for (const file of [shared, local, root, entry]) {
+    const broken = files.map(item => item.path !== file ? item : { path: file,
+      text: file === entry ? text.replace('\\begin{document}', '\\begin{document}\\MarginBadCommand') : 'Line one.\n\\MarginBadCommand' })
+    const failed = await engine.run({ ...compile, files: broken })
+    assert.equal(failed.ok, false)
+    assert.match(failed.error, /未定义/, failed.log)
+    assert.deepEqual([failed.file, failed.line], [file, file === entry ? 5 : 2])
+  }
+  assert.equal((await readdir(dir)).length, 1)
+  await engine.dispose()
+  assert.deepEqual(await readdir(dir), [])
 })
 
 for (const tool of ['pdflatex', 'xelatex']) {

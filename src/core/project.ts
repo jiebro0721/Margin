@@ -1,7 +1,9 @@
 import { z } from 'zod'
 import type { Deck, DocumentBody, SlideElement } from './model.ts'
+import { checkpointLimit, packProject, projectByteLimit, texLimits, unpackProject, validResources } from './storage.ts'
 
-export const byteLimit = 64 * 1024 * 1024
+export { byteLimit, fromBase64, projectByteLimit, texLimits, toBase64 } from './storage.ts'
+
 const id = z.string().min(1).max(256)
 const position = z.number().min(-1e6).max(1e6)
 const offset = z.int().nonnegative()
@@ -28,14 +30,15 @@ const region = z.strictObject({page:z.int().positive(),x:fraction,y:fraction,w:f
 }).refine(r => r.x+r.w <= 1.000001 && r.y+r.h <= 1.000001 && r.from <= r.to)
 export const texPath = z.string().min(1).max(220).refine(name => {
   const parts = name.split('/')
-  return parts.length <= 16 && parts[0].toLowerCase() !== '_margin_build' &&
+  return parts.length <= 16 && !parts.some(part=>/^_margin_(?:build|src)$/i.test(part)) &&
     !/[<>:"\\|?*\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(name) && parts.every(part => part && part === part.trim() && !part.endsWith('.') &&
       !/^(?:__proto__|prototype|constructor)$/i.test(part) && !/^(?:con|prn|aux|nul|conin\$|conout\$|com[\d¹²³]|lpt[\d¹²³]) *(?:\.|$)/i.test(part))
 })
-export const texText = /\.(?:tex|ltx|sty|cls|clo|def|bib|bst|bbl|bbx|cbx|lbx|dtx|tikz|pgf|csv|dat|txt)$/i
-const textFile = z.strictObject({path:texPath.regex(texText),text:z.string().refine(s => !s.includes('\0') && new TextEncoder().encode(s).length <= 8*1024*1024)})
+export const texText = /\.(?:tex|ltx|sty|cls|clo|def|cfg|fd|ldf|ist|bib|bst|bbl|bbx|cbx|lbx|dtx|tikz|pgf|csv|dat|txt)$/i
+// validResources checks the exact byte counts and encoding across all snapshots.
+const textFile = z.strictObject({path:texPath.regex(texText),text:z.string().max(texLimits.text)})
 const binaryFile = z.strictObject({path:texPath.regex(/\.(?:png|jpe?g|pdf|otf|ttf|ttc)$/i),
-  base64:z.string().min(4).max(Math.ceil(32*1024*1024/3)*4).regex(/^[a-z0-9+/]+={0,2}$/i).refine(s => s.length % 4 === 0)})
+  base64:z.string().min(4).max(Math.ceil(texLimits.binary/3)*4)})
 export function distinctPaths(paths:string[]) {
   const names = new Set(paths.map(path => path.normalize('NFC').toUpperCase()))
   if (names.size !== paths.length) return false
@@ -44,8 +47,8 @@ export function distinctPaths(paths:string[]) {
   }
   return true
 }
-const tree = z.strictObject({entry:texPath.regex(/\.tex$/i),engine:z.enum(['xelatex','pdflatex','lualatex']),
-  files:z.array(z.union([textFile,binaryFile])).max(511)}).refine(t => distinctPaths([t.entry,...t.files.map(f=>f.path)]))
+const tree = z.strictObject({entry:texPath.regex(/\.(?:tex|ltx)$/i),engine:z.enum(['xelatex','pdflatex','lualatex']),
+  files:z.array(z.union([textFile,binaryFile])).max(texLimits.files-1)}).refine(t => distinctPaths([t.entry,...t.files.map(f=>f.path)]))
 const manuscript = z.strictObject({kind:z.literal('manuscript'),source:z.string(),tex:tree.optional(),regions:z.array(region).max(10000).optional()})
   .refine(m => !m.regions || m.regions.every(r => r.to <= m.source.length && (r.locked || m.source.slice(r.from,r.to) === r.tex)))
 const content: z.ZodType<DocumentBody> = z.union([manuscript, deck])
@@ -61,8 +64,8 @@ const snapshot = z.strictObject({content, comments: z.array(thread).refine(disti
 const project = snapshot.extend({
   format: z.literal('margin'), version: z.literal(1), id, title: id,
   warnings: z.array(z.string()),
-  original: z.strictObject({name: id, base64: z.string().regex(/^[a-z0-9+/]*={0,2}$/i)}).optional(),
-  checkpoints: z.array(snapshot.extend({label: id, created: z.number()})).max(25),
+  original: z.strictObject({name: id, base64: z.string()}).optional(),
+  checkpoints: z.array(snapshot.extend({label: id, created: z.number()})).max(checkpointLimit),
 })
 export type Project = z.infer<typeof project>
 export type Thread = z.infer<typeof thread>
@@ -74,32 +77,24 @@ export function newProject(title: string, content: DocumentBody): Project {
 }
 
 export function encodeProject(value: Project) {
-  const data = new TextEncoder().encode(JSON.stringify(value))
-  if (data.byteLength > byteLimit) throw Error('工程超过 64 MiB。请减少版本快照或大图后再保存。')
   // Validate before replacing a good file, not just on the next open.
-  if (!project.safeParse(value).success) throw Error('工程数据未通过完整性检查，未覆盖磁盘文件。')
-  return data
+  const result = project.safeParse(value)
+  if (!result.success || !validResources(result.data)) throw Error('工程数据未通过完整性检查，未覆盖磁盘文件。')
+  return packProject(result.data)
 }
 
 export function decodeProject(data: Uint8Array): Project {
-  if (data.byteLength > byteLimit) throw Error('暂时只能打开 64 MiB 以内的工程。')
+  if (data.byteLength > projectByteLimit) throw Error('暂时只能打开 320 MiB 以内的工程。')
   let value: unknown
-  try { value = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(data)) }
+  try { value = unpackProject(data) }
   catch { throw Error('工程无法读取，请确认打开的是有效的 .margin 文件。') }
   if (value && typeof value === 'object' && 'version' in value && value.version !== 1) {
     throw Error('不支持这个版本的 Margin 工程，原文件没有改动。')
   }
   const result = project.safeParse(value)
-  if (!result.success) throw Error('工程结构不完整或含不支持的内容，已停止打开。')
+  if (!result.success || !validResources(result.data)) throw Error('工程结构不完整或含不支持的内容，已停止打开。')
   return result.data
 }
-
-export function toBase64(data: Uint8Array) {
-  const parts = []
-  for (let i = 0; i < data.length; i += 0x6000) parts.push(btoa(String.fromCharCode(...data.subarray(i, i + 0x6000))))
-  return parts.join('')
-}
-export const fromBase64 = (encoded: string) => Uint8Array.from(atob(encoded), ch => ch.charCodeAt(0))
 
 export function textAnchor(source: string, from: number, to: number): TextAnchor {
   return {type: 'text', from, to, quote: source.slice(from, to)}

@@ -6,65 +6,24 @@ import {cleanName, writeFile} from '../io/files.ts'
 import {Dialog, IconButton} from '../ui.tsx'
 import {CodeEditor, type CodeHandle} from '../writer/CodeEditor.tsx'
 import {appendFile, editFile, lineAt, positionAt, readAttachment, snapshot, treeOf} from './files.ts'
-import {texArchive} from './template.ts'
+import {packTex} from './import.ts'
+import {PdfPage} from '../PdfPage.tsx'
 import './compilation.css'
 
 export interface CompilationCache {body:Manuscript;result:BuildResult;tab:string}
 interface Props {
+  autoCompile?:boolean; initialPath?:string
   body:Manuscript; title:string; tab:string; initialOffset:number; cache?:CompilationCache
   remember:(next:CompilationCache)=>void; edit:(body:Manuscript,label:string)=>void; close:()=>void; save:()=>Promise<boolean>
   undo?:()=>void; redo?:()=>void; template:()=>void
 }
 
-function PdfPage({data,page,marker,ready,point,enabled,zoom}:{data:Uint8Array;page:number;marker?:PdfPoint;ready:(n:number)=>void;point:(p:PdfPoint)=>void;enabled:boolean;zoom:number}) {
-  const canvas = useRef<HTMLCanvasElement>(null), pin = useRef<HTMLDivElement>(null)
-  const [size,setSize] = useState<{width:number;height:number}>(), [issue,fail] = useState('')
-  useEffect(()=> {
-    let live = true
-    setSize(undefined); fail('')
-    async function render() {
-      const {withPdf} = await import('../io/pdf.ts')
-      if (!live) return
-      await withPdf(data,async pdf => {
-        if (!live) return
-        ready(pdf.numPages)
-        const sheet = await pdf.getPage(page), {width,height} = sheet.getViewport({scale:1})
-        const scale = Math.min(2.5,3200/width,4000/height)
-        const viewport = sheet.getViewport({scale}), buffer=document.createElement('canvas')
-        buffer.width=Math.ceil(viewport.width); buffer.height=Math.ceil(viewport.height)
-        await sheet.render({canvas:buffer,viewport}).promise
-        const target=canvas.current
-        if (!target || !live) return
-        target.width=buffer.width; target.height=buffer.height
-        target.getContext('2d')!.drawImage(buffer,0,0)
-        setSize({width,height})
-      })
-    }
-    render().catch(err => {if (live) fail(String(err))})
-    return () => {live=false}
-  },[data,page,ready])
-  useEffect(()=> {
-    if (size && marker?.page===page) pin.current?.scrollIntoView({block:'center',inline:'nearest'})
-    else if (size && canvas.current?.parentElement?.parentElement) canvas.current.parentElement.parentElement.scrollTop=0
-  },[size,marker,page])
-  return <div className="build-paper-view">
-    {issue && <p role="alert">{issue}</p>}
-    {!size && !issue && <p>正在绘制第 {page} 页…</p>}
-    <div className="build-paper" style={{width:`${zoom}%`,visibility:size?'visible':'hidden'}}>
-      <canvas ref={canvas} aria-label="编译 PDF" title={enabled?'单击定位到对应源码行':'PDF 预览'} className={enabled?'locatable':''} onClick={event=>{
-        if (!size || !enabled) return
-        const rect=event.currentTarget.getBoundingClientRect()
-        point({page,x:(event.clientX-rect.left)*size.width/rect.width,y:(event.clientY-rect.top)*size.height/rect.height})
-      }}/>
-      {size && marker?.page===page && <div ref={pin} className="sync-position" style={{left:`${100*marker.x/size.width}%`,top:`${100*marker.y/size.height}%`}}/>}
-    </div>
-  </div>
-}
-
-export function Compilation({body,title,tab,cache,remember,edit,close,save,initialOffset,undo,redo,template}:Props) {
+export function Compilation({body,title,tab,cache,remember,edit,close,save,initialOffset,undo,redo,template,autoCompile,initialPath}:Props) {
   const tree = treeOf(body), files = useMemo(()=>snapshot(body).files,[body])
-  const start=Math.max(0,Math.min(body.source.length,initialOffset))
-  const [path,select]=useState(tree.entry), [offset,move]=useState(start)
+  const start=initialPath&&initialPath!==tree.entry?0:Math.max(0,Math.min(body.source.length,initialOffset))
+  const [path,select]=useState(initialPath??tree.entry), [offset,move]=useState(start)
+  const [filter,setFilter]=useState('')
+  const visible=files.filter(f=>f.path.toLowerCase().includes(filter.toLowerCase().trim()))
   const current=files.find(f=>f.path===path) ?? files[0], text=current.text
   const file=current.path, pos=useMemo(()=>positionAt(text??'',offset),[text,offset])
   const [job,setJob]=useState<'compiling'|'writing'|'reading'>()
@@ -76,6 +35,8 @@ export function Compilation({body,title,tab,cache,remember,edit,close,save,initi
   const currentBody=useRef<Manuscript|undefined>(body)
   useLayoutEffect(()=>{currentBody.current=body;return ()=>{currentBody.current=undefined}},[body])
   const sequence=useRef(0), busy=!!job, compiling=job==='compiling'
+  const started=useRef(false)
+  useEffect(()=>{if(autoCompile&&!started.current){started.current=true;void compile()}},[])
   const fresh=cache?.body === body && cache.tab===tab && last?.result.ok && last.result.buildId===cache.result.buildId
   const sync=!!(fresh && !busy && cache?.result.synctex)
   useEffect(()=>{sequence.current++; found([]); mark(undefined); tell('')},[body])
@@ -92,7 +53,7 @@ export function Compilation({body,title,tab,cache,remember,edit,close,save,initi
     const source=files.find(f=>f.path===target.file)?.text
     const range=source===undefined?undefined:lineAt(source,target.line)
     if (!range) return tell('该定位结果未匹配到当前工程的源码行。')
-    choose(target.file,range); tell(`已定位到 ${target.file} · 第 ${target.line} 行`)
+    setFilter('');choose(target.file,range); tell(`已定位到 ${target.file} · 第 ${target.line} 行`)
   }
   async function locate(point?:PdfPoint) {
     if (!sync || !window.margin || !cache) return
@@ -132,7 +93,7 @@ export function Compilation({body,title,tab,cache,remember,edit,close,save,initi
     if (busy) return
     setJob('writing')
     try {
-      const data=kind==='zip'?texArchive(body):fresh?cache?.result.pdf:undefined
+      const data=kind==='zip'?await packTex(body):fresh?cache?.result.pdf:undefined
       if (!data) return tell('请先编译最新稿件。')
       const result=await writeFile(`${cleanName(title)}.${kind}`,data)
       tell(result ? `${window.margin?'已导出':'已请求下载'} ${result.name}` : '已取消导出')
@@ -178,11 +139,12 @@ export function Compilation({body,title,tab,cache,remember,edit,close,save,initi
         <aside><div className="build-bar"><strong>工程文件</strong><span>{files.length}</span><i/>
           <IconButton icon={FilePlus2} label="新建子文件" disabled={busy} onClick={()=>create('')}/>
           <IconButton icon={Paperclip} label="添加文件或资源" disabled={busy} onClick={()=>input.current?.click()}/>
-          <input hidden type="file" ref={input} accept=".tex,.ltx,.sty,.cls,.clo,.def,.bib,.bst,.bbl,.bbx,.cbx,.lbx,.dtx,.tikz,.pgf,.csv,.dat,.txt,.png,.jpg,.jpeg,.pdf,.otf,.ttf,.ttc" onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void add(f)}}/>
+          <input hidden type="file" ref={input} accept=".tex,.ltx,.sty,.cls,.clo,.cfg,.fd,.ldf,.ist,.def,.bib,.bst,.bbl,.bbx,.cbx,.lbx,.dtx,.tikz,.pgf,.csv,.dat,.txt,.png,.jpg,.jpeg,.pdf,.otf,.ttf,.ttc" onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void add(f)}}/>
         </div>
         {draft!==undefined && <form className="build-new" onSubmit={e=>{e.preventDefault();void add()}}><input autoFocus value={draft} aria-label="子文件相对路径" placeholder="章节/引言.tex" onChange={e=>create(e.target.value)}/><button disabled={busy||!draft.trim()} aria-label="创建子文件"><ArrowRight size={16}/></button></form>}
-        <div className="build-list">{files.map(f=><button key={f.path} title={f.path} aria-pressed={file===f.path} onClick={()=>choose(f.path)}>
-          {f.text!==undefined?<FileCode size={15}/>:<Image size={15}/>}<span>{f.path}</span>{tree.entry===f.path && <small>主</small>}</button>)}</div>
+        {(files.length>5||filter)&&<input className="build-filter" type="search" aria-label="筛选工程文件" placeholder="按路径或扩展名筛选" value={filter} onChange={e=>setFilter(e.target.value)}/>}
+        <div className="build-list">{visible.map(f=><button key={f.path} title={f.path} aria-pressed={file===f.path} onClick={()=>choose(f.path)}>
+          {f.text!==undefined?<FileCode size={15}/>:<Image size={15}/>}<span>{f.path.split('/').at(-1)}{f.path.includes('/')&&<em>{f.path.slice(0,f.path.lastIndexOf('/'))}</em>}</span>{tree.entry===f.path && <small>主</small>}</button>)}{!visible.length&&<p>没有匹配的文件</p>}</div>
         <button className="secondary build-template" disabled={busy} onClick={template}><BookOpen size={14}/>用它新建</button></aside>
         <div className="build-editor"><div className="build-bar"><b title={file}>{file}</b><i/>
           {file!==tree.entry && <IconButton icon={Trash2} label="移除子文件" disabled={busy} onClick={()=>askDelete(!deleting)}/>}

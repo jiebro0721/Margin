@@ -20,7 +20,7 @@ export function safeMathEnv(name?: string) {
 
 /** Pair delimiters once, without recursive descent even for incomplete, deeply nested input. */
 export function tokenize(source: string): Token[] {
-  const pattern = /\\(begin|end)\s*\{\s*([\w@.*-]+)\s*\}|\\[A-Za-z@]+|\\[\s\S]?|%[^\r\n]*|\s+|\$\$?|<[-+.:,\d@!|*a-zA-Z() \t]+>|[^\\%${}\[\]\s*<]+|[\s\S]/g
+  const pattern = /\\(begin|end)\s*\{\s*([\w@.*-]+)\s*\}|\\[A-Za-z@]+|\\[\s\S]?|%[^\r\n]*|\s+|\$\$?|<[-+.:,\d@!|*a-zA-Z() \t]+>|[^\\%${}\[\]\s*<&]+|[\s\S]/g
   const tokens: Token[] = []
   const braces: number[] = []
   const options: number[][] = [[]]

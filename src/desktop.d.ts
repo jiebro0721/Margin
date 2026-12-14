@@ -24,12 +24,15 @@ export interface DesktopFile {
 export interface DesktopDocument extends DesktopFile {
   data: Uint8Array
 }
+export type TexSelection = TexFile[] | {files:TexFile[];skipped:number;archives:string[]} | DesktopDocument
 
 export interface DesktopBridge {
   open(): Promise<DesktopDocument | null>
   save(request: DesktopDocument): Promise<DesktopFile | null>
   saveBuild(request: {name:string; data:Uint8Array}): Promise<DesktopFile | null>
-  pickTex(kind:'file'|'folder'|'zip'): Promise<TexFile[] | null>
+  pickTex(kind:'file'|'folder'|'zip'): Promise<TexSelection | null>
+  wordPrint(data:Uint8Array): Promise<Uint8Array | null>
+  renderPdf(request: {width?:number;height?:number}): Promise<Uint8Array>
   tex(request:{action:'compile';entry:string;engine:TexEngine;files:TexFile[]}): Promise<BuildResult>
   tex(request:{action:'cancel'}): Promise<{ok:boolean}>
   tex(request:{action:'forward';buildId:string;file:string;line:number;column:number}): Promise<PdfPoint[]>

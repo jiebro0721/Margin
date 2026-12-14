@@ -1,5 +1,6 @@
 import type { DesktopFile } from '../desktop.d.ts'
 import type { Project } from './project.ts'
+import { fromBase64, mapResources, toBase64, type ResourceKind } from './storage.ts'
 
 export type Mode = 'paper' | 'split' | 'code'
 export interface ViewState {
@@ -54,7 +55,16 @@ export function single(tab: Tab): Workspace {return {tabs: [tab], active: tab.ke
 interface Recovery {
   active: string
   tabs: {key: string; project: Project; view: ViewState; dirty: boolean; name?: string}[]
+  // Absent on the original, self-contained recovery record.
+  resources?: string[]
 }
+
+const resourceType = (kind: ResourceKind) => kind === 'text' ? 'text' : 'binary'
+const resourceIndex = () => ({text: new Map<string, string>(), binary: new Map<string, string>()})
+// Only the latest workspace's strings are kept alive. The index supplies
+// stable keys, never evidence that a different window left a key on disk.
+let previous = resourceIndex()
+
 let db: Promise<IDBDatabase> | undefined
 function database() {
   return db ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -66,23 +76,77 @@ function database() {
 }
 export async function restoreWorkspace(): Promise<Workspace | undefined> {
   const databaseRef = await database()
+  const resources = new Map<string, string | Blob>()
   const stored = await new Promise<Recovery | undefined>((resolve, reject) => {
-    const request = databaseRef.transaction('session').objectStore('session').get('last')
-    request.onerror = () => reject(request.error)
-    request.onsuccess = () => resolve(request.result)
+    // Read all the referenced values in the same snapshot as the manifest.
+    const transaction = databaseRef.transaction('session')
+    const store = transaction.objectStore('session')
+    const request = store.get('last')
+    request.onsuccess = () => {
+      for (const id of request.result?.resources ?? []) {
+        const resource = store.get(id)
+        resource.onsuccess = () => resources.set(id, resource.result)
+      }
+    }
+    transaction.onabort = () => reject(transaction.error)
+    transaction.oncomplete = () => resolve(request.result)
   })
   if (!stored?.tabs.length) return
+  if (stored.resources) {
+    const index = resourceIndex(), payloads = new Map<string, string>()
+    // Convert one Blob at a time, after the transaction has finished.
+    for (const [id, value] of resources) {
+      if (typeof value !== 'string' && !(value instanceof Blob)) throw Error('草稿中的资源缺失。')
+      const type = typeof value === 'string' ? 'text' : 'binary'
+      if (!id.startsWith(`${type}:`)) throw Error('草稿中的资源类型不匹配。')
+      const content = typeof value === 'string' ? value : toBase64(new Uint8Array(await value.arrayBuffer()))
+      index[type].set(content, id)
+      payloads.set(id, content)
+    }
+    for (const tab of stored.tabs) tab.project = mapResources(tab.project, (id, kind) => {
+      const value = payloads.get(id)
+      if (value === undefined || !id.startsWith(`${resourceType(kind)}:`)) throw Error('草稿中的资源引用无效。')
+      return value
+    })
+    previous = index
+  }
   return {active: stored.active, tabs: stored.tabs.map(({project, view, key, dirty, name}) =>
     ({...openTab(project, name ? {name} : undefined, !dirty), key, view}))}
 }
 export async function backupWorkspace({tabs, active}: Workspace) {
   const databaseRef = await database()
-  const value: Recovery = {active, tabs: tabs.map(({key, project, view, saved, file}) =>
-    ({key, project, view, dirty: project !== saved, name: file?.name}))}
+  const index = resourceIndex(), resources = new Map<string, string>()
+  function reference(content: string, kind: ResourceKind) {
+    const type = resourceType(kind)
+    const id = index[type].get(content) ?? previous[type].get(content) ?? `${type}:${crypto.randomUUID()}`
+    index[type].set(content, id)
+    resources.set(id, content)
+    return id
+  }
+  const compact = tabs.map(({key, project, view, saved, file}) =>
+    ({key, project: mapResources(project, reference), view, dirty: project !== saved, name: file?.name}))
+  const value: Recovery = {active, tabs: compact, resources: [...resources.keys()]}
+  previous = index
   return new Promise<void>((resolve, reject) => {
     const transaction = databaseRef.transaction('session', 'readwrite')
     transaction.oncomplete = () => resolve()
     transaction.onabort = () => reject(transaction.error)
-    transaction.objectStore('session').put(value, 'last')
+    const store = transaction.objectStore('session')
+    const request = store.get('last')
+    request.onsuccess = () => {
+      try {
+        // Only the manifest actually being replaced owns these keys. Another
+        // window may have removed some of our cached keys since the last edit.
+        const old = new Set<string>(request.result?.resources)
+        for (const [id, content] of resources) {
+          if (!old.has(id)) store.put(id.startsWith('text:') ? content : new Blob([fromBase64(content)]), id)
+        }
+        for (const id of old) if (!resources.has(id) && /^(?:binary|text):/.test(id)) store.delete(id)
+        store.put(value, 'last')
+      } catch (error) {
+        transaction.abort()
+        reject(error)
+      }
+    }
   })
 }

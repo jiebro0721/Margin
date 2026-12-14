@@ -5,6 +5,11 @@
 .template-source .new-options button {padding:16px 13px}
 .template-source .new-options button:focus-visible {outline:1px solid var(--teal);outline-offset:0}
 .template-reset {margin-left:auto}
+.entry-cards {display:grid;gap:6px;max-height:42vh;overflow:auto}
+.entry-cards button {display:flex;align-items:center;text-align:left;gap:13px;padding:13px 15px;border:1px solid var(--line);border-radius:9px;color:var(--teal)}
+.entry-cards button:hover {background:#edf7f3;border-color:#8bbdaf}
+.entry-cards span {min-width:0;flex:1;overflow-wrap:anywhere}
+.entry-cards small {display:block;margin-top:4px;color:#526674;font:12px Consolas,monospace}
 .modal.wide:has(.template-review) {width:min(980px,95vw);max-height:94dvh}
 .modal:has(.template-review) .dialog-header {margin-bottom:12px}
 .template-review {display:flex;flex-direction:column;gap:14px;height:clamp(360px,94dvh - 100px,610px)}

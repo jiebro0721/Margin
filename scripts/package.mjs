@@ -60,7 +60,7 @@ const out = await mkdtemp(resolve('release/build-'))
 const dir = join(work, 'app')
 // Never point Packager at a working tree containing drafts, test profiles or .git.
 await mkdir(join(dir, 'desktop'), {recursive:true})
-for (const file of ['main.cjs', 'preload.cjs', 'files.cjs', 'resources.cjs','tex-files.cjs','tex-engine.cjs','ocr.cjs','bridge.cjs']) {
+for (const file of ['main.cjs', 'preload.cjs', 'files.cjs', 'resources.cjs','tex-files.cjs','tex-engine.cjs','ocr.cjs','bridge.cjs','transfer.cjs','word-print.cjs','word-print.ps1']) {
   await copyFile(join('desktop', file), join(dir, 'desktop', file))
 }
 await mkdir(join(dir,'bridge'))

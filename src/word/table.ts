@@ -2,6 +2,20 @@ import { attr, child, children } from './xml.ts'
 
 interface GridCell {node: Element; col: number; colSpan: number; rowSpan: number}
 
+// Word can wrap a row or cell in a content control. Do not descend into nested
+// tables when looking for grid entries in the parent table.
+function gridChildren(node: Element, name: string, depth = 0) {
+  if (depth > 48) throw new Error('Word 表格嵌套过深。')
+  const result: Element[] = []
+  for (const el of node.children) {
+    if (el.localName === name) result.push(el)
+    else if (['sdt', 'sdtContent', 'customXml', 'ins', 'moveTo'].includes(el.localName)) {
+      for (const nested of gridChildren(el, name, depth + 1)) result.push(nested)
+    }
+  }
+  return result
+}
+
 // vMerge refers to the grid column, not the index in <tr>. A horizontal span in the
 // preceding row can otherwise hide an unrelated cell and shift the rest of the row.
 export function tableGrid(table: Element, warnings: Set<string>) {
@@ -13,13 +27,13 @@ export function tableGrid(table: Element, warnings: Set<string>) {
     if (n > 128) throw new Error('Word 表格过大。')
     return Number.isInteger(n) && n > 0 ? n : fallback
   }
-  const rows = children(table, 'tr').map(row => {
+  const rows = gridChildren(table, 'tr').map(row => {
     const cells: GridCell[] = []
     const current = new Map<number, GridCell>()
     const props = child(row, 'trPr')
     const before = count(child(props, 'gridBefore'), 0)
     let col = before, horizontal: GridCell | undefined
-    for (const node of children(row, 'tc')) {
+    for (const node of gridChildren(row, 'tc')) {
       const tc = child(node, 'tcPr')
       const colSpan = count(child(tc, 'gridSpan'), 1)
       const vertical = child(tc, 'vMerge'), merge = child(tc, 'hMerge')

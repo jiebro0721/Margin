@@ -4,8 +4,10 @@ const { constants } = require('node:fs')
 const path = require('node:path')
 
 const MAX_BYTES = 64 * 1024 * 1024
+const PROJECT_BYTES = 320 * 1024 * 1024
+const ARCHIVE_BYTES = 240 * 1024 * 1024
 const FORMATS = {
-  margin: 'Margin 工程', tex: 'TeX 文稿', txt: '纯文本', docx: 'Word 文档',
+  margin: 'Margin 工程', zip: 'LaTeX 工程包', tex: 'TeX 文稿', ltx: 'LaTeX 文稿', txt: '纯文本', docx: 'Word 文档',
   pdf: 'PDF 文档', pptx: 'PowerPoint 演示文稿',
 }
 const SAVE_FORMATS = { ...FORMATS, zip: 'LaTeX 工程包', json: 'JSON 数据' }
@@ -34,8 +36,9 @@ function formatOf(name) {
   return ext
 }
 
-function checkSize(length) {
-  if (length > MAX_BYTES) throw new DocumentError('单个文件不能超过 64 MiB。')
+function checkSize(length, ext) {
+  const limit = ext === 'margin' ? PROJECT_BYTES : ext === 'zip' ? ARCHIVE_BYTES : MAX_BYTES
+  if (length > limit) throw new DocumentError(`单个文件不能超过 ${limit / 1024 ** 2} MiB。`)
 }
 
 function digest(bytes) {
@@ -65,7 +68,7 @@ async function regularFile(file, replacing) {
 
 async function readDocument(file, replacing = false) {
   const stat = await regularFile(file, replacing)
-  checkSize(stat.size)
+  checkSize(stat.size, path.extname(file).slice(1).toLowerCase())
   const stream = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   try {
     const current = await stream.stat()
@@ -210,7 +213,7 @@ function createDocumentIO({ chooseOpen, chooseSave, printToPDF }) {
       const ext = formatOf(name)
       if (ext === 'pdf' || ext === 'zip') throw new DocumentError('请使用编译或导出功能。')
       if (!(data instanceof Uint8Array)) throw new DocumentError('无效的文件内容。')
-      checkSize(data.byteLength)
+      checkSize(data.byteLength, ext)
       if (!data.byteLength && ext === 'margin') throw new DocumentError('不能保存空工程。')
       if (handle !== undefined || expected !== undefined) {
         const project = projects.get(handle)
@@ -234,9 +237,16 @@ function createDocumentIO({ chooseOpen, chooseSave, printToPDF }) {
       if (!signature || !(data instanceof Uint8Array) || Buffer.from(data.subarray(0,signature.length)).toString('latin1') !== signature) {
         throw new DocumentError('只能保存有效的 PDF 或 ZIP 副本。')
       }
-      checkSize(data.byteLength)
+      checkSize(data.byteLength, ext)
       const target = await destination(name, ext)
       return target ? exportCopy(target, data) : null
+    }),
+
+    renderPdf: exclusive(async ({width,height}={}) => {
+      const data = await printToPDF(pdfOptions(width,height))
+      if (!data.byteLength) throw new DocumentError('未生成 PDF，请稍后重试。')
+      checkSize(data.byteLength)
+      return data
     }),
 
     exportPdf: exclusive(async request => {

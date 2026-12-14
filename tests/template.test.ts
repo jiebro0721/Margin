@@ -57,9 +57,9 @@ test('scans local files in source order, handles cycles and keeps external paths
   assert.equal(info.documentClass, 'ctexrep')
   assert.equal(info.engine, 'lualatex')
   assert.deepEqual(info.structure.map(s => s.title), ['A','B','C'])
-  assert.deepEqual(info.missing.map(d => d.name), ['absent'])
+  assert.deepEqual(info.missing.map(d => d.name), ['absent', '../other'])
   assert.deepEqual(info.dependencies.filter(d => d.status === 'external').map(d => d.name),
-    ['../other', 'https://example.test/image.png', 'C:/private.tex'])
+    ['https://example.test/image.png', 'C:/private.tex'])
   assert.equal(info.dependencies.filter(d => d.status === 'dynamic').length, 1)
   assert.deepEqual(templateResources(info), ['paper/fonts/Book.otf', 'paper/library.bib', 'paper/photos/plot.png'])
   const open = generateTemplate(info, {mode: 'open', engine: 'xelatex'})
@@ -162,12 +162,12 @@ test('ambiguous boundaries or conditional layout require an explicit full copy',
 })
 
 test('ZIP and directory imports agree on paths, text and resources, skipping hidden files and caches', () => {
-  const texts = ['ltx','sty','cls','clo','def','bib','bst','bbl','bbx','cbx','lbx','dtx','tikz','pgf','csv','dat','txt']
+  const texts = ['ltx','sty','cls','clo','def','cfg','fd','ldf','ist','bib','bst','bbl','bbx','cbx','lbx','dtx','tikz','pgf','csv','dat','txt']
   const resources = ['png','jpg','jpeg','pdf','otf','ttf','ttc']
   const files = [text('论文/main.tex', main), ...texts.map(ext => text('论文/sub/文件.' + ext, '甲乙')),
     ...resources.map(ext => image('论文/images/file.' + ext))]
   const skipped = ['.git/secret.tex','论文/.hidden.sty','__MACOSX/copy.tex','_margin_build/out.pdf','build/a.tex','job.log',
-    'job.aux','run.exe','old.eps','old.cfg','_minted-job/out.tex','other.zip']
+    'job.aux','run.exe','old.eps','_minted-job/out.tex','other.zip']
   const entries = Object.fromEntries(files.map(f => [f.path, f.text ? strToU8(f.text) : new Uint8Array([0,1,2,255])]))
   for (const path of skipped) entries[path] = strToU8(main)
   const project = parseTexProject(packed(entries))
@@ -207,7 +207,7 @@ test('reject invalid ZIP names, conflicting paths, links, malformed texts and wr
 })
 
 test('bounded ZIP entry count, highly compressed payloads, and text byte limit', () => {
-  const many = Object.fromEntries(Array.from({length:513}, (_,i) => [`${i}.tex`,strToU8(main)]))
+  const many = Object.fromEntries(Array.from({length:2049}, (_,i) => [`${i}.tex`,strToU8(main)]))
   assert.throws(() => parseTexProject(packed(many)), /上限/)
   assert.throws(() => parseTexProject(packed({'main.tex':strToU8(main), 'data.dat':new Uint8Array(2*1024*1024)})), /压缩比/)
   assert.throws(() => parseTexProject([text('x.tex','汉'.repeat(3*1024*1024))]), /8 MiB/)

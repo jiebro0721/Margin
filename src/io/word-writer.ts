@@ -1,13 +1,17 @@
 import {
-  AlignmentType, Bookmark, BuilderElement, createMathBase, Document, HeadingLevel, LevelFormat, Math as WordMath, MathAngledBrackets, MathCurlyBrackets,
+  AlignmentType, Bookmark, BuilderElement, createMathBase, Document, HeadingLevel, ImageRun, LevelFormat, Math as WordMath, MathAngledBrackets, MathCurlyBrackets,
   MathFraction, MathFunction, MathIntegral, MathLimitLower, MathRadical, MathRoundBrackets, MathRun, MathSquareBrackets,
   MathSubScript, MathSubSuperScript, MathSum, MathSuperScript, Packer, PageBreak, Paragraph, SectionProperties, SimpleField, Tab, TabStopType, Table,
-  TableCell, TableRow, TextRun, WidthType, type IRunPropertiesOptions, type MathComponent, type ParagraphChild,
+  TableCell, TableRow, TextRun, WidthType, type INumberingOptions, type IRunPropertiesOptions, type MathComponent, type ParagraphChild,
 } from 'docx'
 import { renderToString } from 'katex'
 import { displayEquation, equationIndex, type EquationEntry } from '../core/equations.ts'
 import { parseTex, plainTex } from '../core/tex.ts'
 import { afterOptions, bracedArgument, tokenize } from '../core/tex-text.ts'
+import { flowBlocks, type ListItem } from '../core/tex-flow.ts'
+import { readableText, type TexTable } from '../core/tex-table.ts'
+import { fromBase64 } from '../core/project.ts'
+import type { WordImage } from './word-reader.ts'
 import { readOffice, xml } from './ooxml.ts'
 import { wordAccents } from '../word/accents.ts'
 
@@ -267,9 +271,10 @@ function runs(text: string, warnings: Set<string>, refs: References) {
         flush(start)
         output.push(equation(text.slice(end, tokens[close].start), warnings))
         i = close
-      } else if (value === '\\\\' || value === '\\newline' || value === '\\linebreak' || value === '\\newpage') {
+      } else if (value === '\\\\' || value === '\\newline' || value === '\\linebreak' || value === '\\par' || value === '\\newpage') {
         flush(start)
         output.push(value === '\\newpage' ? new PageBreak() : new TextRun({ break: 1 }))
+        if (tokens[i + 1]?.value === ' ') i++
       } else continue
       from = tokens[i].end
     }
@@ -279,26 +284,35 @@ function runs(text: string, warnings: Set<string>, refs: References) {
   return output
 }
 
-function simpleTable(text: string, warnings: Set<string>, refs: References) {
-  const match = /^\\begin\{tabular\}\s*\{[lcr|\s]+\}([\s\S]*?)\\end\{tabular\}$/.exec(text.trim())
-  if (!match || /\\(?:multicolumn|multirow|begin|end)\b/.test(match[1])) return
-  const rows: string[][] = []
-  let cells: string[] = [], cell = ''
-  for (const token of match[1].replace(/\\(?:hline|toprule|midrule|bottomrule)\b/g, '').matchAll(/\\[\s\S]|&|[^\\&]+|\\/g)) {
-    if (token[0] === '&' || token[0] === '\\\\') {
-      cells.push(cell.trim())
-      cell = ''
-      if (token[0] === '\\\\') { rows.push(cells); cells = [] }
-    } else cell += token[0]
-  }
-  if (cell.trim() || cells.length) rows.push([...cells, cell.trim()])
-  if (!rows.length || rows[0].length > 128 || rows.length * rows[0].length > 50000 || rows.some(row => row.length !== rows[0].length)) return
+function wordTable(table: TexTable, warnings: Set<string>, refs: References) {
+  if (table.approximate) warnings.add('部分表格格式无法精确还原，已按可见文字重建，请核对合并区域和单元格。')
+  const align = {center: AlignmentType.CENTER, left: AlignmentType.LEFT, right: AlignmentType.RIGHT, justify: AlignmentType.JUSTIFIED}
   return new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
-    rows: rows.map(row => new TableRow({ children: row.map(value => new TableCell({
-      children: [new Paragraph({ children: runs(value, warnings, refs) })],
-    })) })),
+    columnWidths: table.widths.map(w => Math.max(1, Math.round(w * textWidth))),
+    rows: table.rows.map(row => new TableRow({
+      tableHeader: !!table.header && !row.index,
+      children: row.cells.map(cell => new TableCell({
+        columnSpan: cell.colSpan > 1 ? cell.colSpan : undefined,
+        rowSpan: cell.rowSpan > 1 ? cell.rowSpan : undefined,
+        shading: cell.fill ? {fill: cell.fill.slice(1)} : undefined,
+        children: cell.readonly ? [new Paragraph({alignment: align[cell.align], text: readableText(cell.text)})] :
+          cell.text.split('\\par ').map(text => new Paragraph({alignment: align[cell.align], children: runs(text, warnings, refs)})),
+      })),
+    })),
   })
+}
+
+function wordPicture(image: WordImage) {
+  const mime = /^data:image\/(png|jpeg|gif);base64,/.exec(image.src)
+  if (!mime) return
+  const width = image.width ?? 240, height = image.height ?? width
+  const scale = Math.min(1, textWidth / 15 / width, 900 / height)
+  return new Paragraph({alignment: AlignmentType.CENTER, children: [new ImageRun({
+    type: mime[1] === 'jpeg' ? 'jpg' : mime[1] === 'gif' ? 'gif' : 'png', data: fromBase64(image.src.slice(mime[0].length)),
+    transformation: {width: width * scale, height: height * scale},
+    altText: {name: image.alt, description: image.alt, title: image.alt},
+  })]})
 }
 
 const heading = new Map([
@@ -309,7 +323,7 @@ const heading = new Map([
 // differently. A paragraph style follows the heading when it is moved in Word.
 const scopeStyles = new Map([['chapter', 'MarginChapter'], ['chapter*', 'MarginChapterStar'], ['section*', 'MarginSectionStar']])
 
-export async function buildWord(source: string, warnings: Set<string>) {
+export async function buildWord(source: string, warnings: Set<string>, images?: WordImage[]) {
   if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(source)) throw new Error('文稿含有 Word 不支持的控制字符，请清理后再导出。')
   const children: (Paragraph | Table)[] = []
   const blocks = parseTex(source)
@@ -334,49 +348,63 @@ export async function buildWord(source: string, warnings: Set<string>) {
     const value = index.refs.get(entry.label)
     if (value && value !== '??') refs.set(entry.label, {bookmark, value})
   }
-  let last = 0, ordered = false, instance = 0
-  for (const block of blocks) {
+  const definitions = new Map<number, INumberingOptions['config'][number]>()
+  function numbering(item: ListItem) {
+    const reference = `list-${item.instance}`, level = Math.min(item.depth, 8)
+    if (!definitions.has(item.instance)) definitions.set(item.instance, {reference, levels: [{
+      level, format: item.ordered ? LevelFormat.DECIMAL : LevelFormat.BULLET,
+      text: item.pattern.replaceAll('%1', `%${level + 1}`), start: item.start, alignment: AlignmentType.START,
+      style: {paragraph: {indent: {left: (level + 1) * 720, hanging: 360}}},
+    }]})
+    return {reference, level}
+  }
+  const usedImages = new Set<number>()
+  let last = 0
+  for (const block of flowBlocks(source, blocks)) {
     const { kind, text } = block
     for (const token of tokenize(source.slice(last, block.start))) {
-      if (token.value === '\\begin' && (token.env === 'enumerate' || token.env === 'itemize')) {
-        ordered = token.env === 'enumerate'
-        instance++
-      }
       if (token.value === '\\newpage' || token.value === '\\clearpage') {
         children.push(new Paragraph({ children: [new PageBreak()] }))
       }
     }
     last = block.end
+    if (block.image !== undefined) {
+      const image = images?.[block.image]
+      const picture = image && !usedImages.has(block.image) && wordPicture(image)
+      if (picture) {usedImages.add(block.image); children.push(picture)}
+      else warnings.add('部分原件图片无法重建，请对照原件核对。')
+      continue
+    }
+    if (block.table) {children.push(wordTable(block.table, warnings, refs)); continue}
     if (!text.trim()) continue
     if (kind === 'equation') {
       children.push(equationParagraph(equation(text, warnings, true), equations.get(block.start)))
       continue
     }
     if (kind === 'raw') {
-      const table = simpleTable(text, warnings, refs)
-      if (table) { children.push(table); continue }
       warnings.add('暂不支持的 LaTeX 命令或环境已按源码保留，未执行宏或访问链接。')
       children.push(new Paragraph({ children: [new TextRun({ text, font: 'Consolas' })] }))
       continue
     }
     const command = scoped && kind === 'section' ? /^\\(chapter|section)\s*(\*)?/.exec(source.slice(block.start, block.from)) : undefined
     const style = command ? scopeStyles.get(command[1] + (command[2] ?? '')) : undefined
+    const prefix = block.item?.explicit ? block.item.marker : block.marker
+    const content = block.readonly ? [new TextRun(readableText(text))] : runs(text, warnings, refs)
+    if (prefix) content.unshift(new TextRun(`${prefix} `))
+    if (block.readonly) warnings.add('部分列表项已按可见文字重建，请核对原件。')
     children.push(new Paragraph({
       style,
       heading: style ? undefined : heading.get(kind),
       alignment: ['title', 'author', 'date'].includes(kind) ? AlignmentType.CENTER : undefined,
-      bullet: kind === 'item' && !ordered ? { level: 0 } : undefined,
-      numbering: kind === 'item' && ordered ? { reference: 'ordered', level: 0, instance } : undefined,
-      children: runs(text, warnings, refs),
+      numbering: block.item && !block.item.explicit ? numbering(block.item) : undefined,
+      children: content,
     }))
   }
   const doc = new Document({
     creator: 'Margin',
     customProperties,
     styles: scoped ? {paragraphStyles: [...scopeStyles.values()].map(id => ({id, name: id, basedOn: HeadingLevel.HEADING_1, next: 'Normal'}))} : undefined,
-    numbering: { config: [{ reference: 'ordered', levels: [{
-      level: 0, format: LevelFormat.DECIMAL, text: '%1.', alignment: AlignmentType.START,
-    }] }] },
+    numbering: {config: [...definitions.values()]},
     sections: [{ children: children.length ? children : [new Paragraph('')] }],
   })
   return new Uint8Array(await Packer.toArrayBuffer(doc))

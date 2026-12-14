@@ -1,15 +1,18 @@
 import { useMemo, useState } from 'react'
 import { Archive, ChevronRight, Files, FileText, FolderOpen, ShieldAlert } from 'lucide-react'
-import type { Manuscript, TexEngine, TexFile } from '../core/model.ts'
+import type { Manuscript, TexEngine } from '../core/model.ts'
 import { Dialog } from '../ui.tsx'
-import { analyzeTexProject, generateTemplate, parseTexProject, plainHeading, templateResources,
+import { analyzeTexProject, generateTemplate, mainEntries, parseTexProject, plainHeading, templateFilePath, templateResources,
   type TemplateOptions, type TexAnalysis, type TexDependency, type TexProject } from './template.ts'
 import './template.css'
+import {loadTex} from './import.ts'
+import {projectBytes} from './files.ts'
 
 interface Props {
   initial?: Manuscript
+  prepared?: TexProject
   mode: 'open' | 'template'
-  create: (body: Manuscript, title: string, warnings: string[]) => void
+  create: (body: Manuscript, title: string, warnings: string[], compile?:boolean) => void
   close: () => void
 }
 
@@ -29,15 +32,21 @@ const statuses = {local: '已找到', system: '本机待核验', missing: '缺�
 const message = (e: unknown) => e instanceof Error ? e.message : '无法读取工程，请检查文件格式。'
 const toggle = <T,>(list: T[], item: T) => list.includes(item) ? list.filter(x => x !== item) : [...list, item]
 
-function prepare(input: Manuscript | TexFile[]): {project?: TexProject; entry?: string; error?: string} {
+function prepare(input: Manuscript | TexProject): {project?: TexProject; entry?: string; error?: string} {
   try {
-    const project = parseTexProject(input)
-    return {project, entry: project.preferred ?? (project.entries.length === 1 ? project.entries[0] : '')}
+    const project = 'entries' in input ? input : parseTexProject(input)
+    const main=mainEntries(project.entries)
+    return {project, entry: project.preferred ?? (main.length===1?main[0]:'')}
   } catch (e) { return {error: message(e)} }
 }
 
-export function TemplateDialog({initial, mode, create, close}: Props) {
-  const [selection, select] = useState<ReturnType<typeof prepare>>(() => initial ? prepare(initial) : {})
+function entryName(path:string) {
+  const parts=path.split('/'), name=parts.at(-1)!.replace(/\.(?:tex|ltx)$/i,'')
+  return /^(?:main|root|index|master)$/i.test(name) && parts.length>1 ? parts.at(-2)! : name
+}
+
+export function TemplateDialog({initial, prepared, mode, create, close}: Props) {
+  const [selection, select] = useState<ReturnType<typeof prepare>>(() => initial ? prepare(initial) : prepared?prepare(prepared):{})
   const [busy, setBusy] = useState(false)
   const {project, entry, error} = selection
   const analysis = useMemo(() => {
@@ -49,22 +58,27 @@ export function TemplateDialog({initial, mode, create, close}: Props) {
     setBusy(true)
     try {
       const input = await window.margin?.pickTex(kind)
-      if (input) select(prepare(input))
+      if (input) select(prepare(await loadTex(input)))
     } catch (e) { select({error: message(e)}) }
     finally { setBusy(false) }
   }
   const title = mode === 'open' ? '打开 LaTeX 工程' : '基于现有 LaTeX 文档新建'
+  const main=mainEntries(project?.entries??[]), other=project?.entries.filter(path=>!main.includes(path))??[]
   const tools = project && !initial && <button className="subtle-link template-reset" onClick={() => select({})}>重新选择</button>
   const entrySelect = project && <label className="template-entry">入口文件
     <select aria-label="入口文件" value={entry ?? ''} onChange={e => select({project, entry: e.target.value})}>
       {!entry && <option value="" disabled>请选择入口</option>}
-      {project.entries.map(path => <option key={path}>{path}</option>)}
+      <optgroup label="主要文档">{main.map(path => <option key={path} value={path}>{path}</option>)}</optgroup>
+      {!!other.length&&<optgroup label="其他独立文件">{other.map(path=><option key={path} value={path}>{path}</option>)}</optgroup>}
     </select>
   </label>
   return <Dialog wide={!!analysis.info} title={title} tools={tools} close={close}>
     {!analysis.info ? <div className="template-source">
       {project ? <>
-        <p>找到 {project.entries.length} 个文档入口。选择这次要编辑的主文件。</p>
+        <p>找到 {main.length} 个主要文档{other.length?`，另有 ${other.length} 个独立文件`:''}。选择这次要编辑的主文件。</p>
+        <div className="entry-cards">{main.slice(0,12).map(path=><button key={path} onClick={()=>select({project,entry:path})}>
+          <FileText size={19}/><span><strong>{entryName(path)}</strong><small>{path}</small></span><ChevronRight size={17}/>
+        </button>)}</div>
         {entrySelect}
       </> : <>
         <p>选择本地来源。预览只分析文件，不运行 TeX 或读取外部路径。</p>
@@ -77,7 +91,7 @@ export function TemplateDialog({initial, mode, create, close}: Props) {
       </>}
       {busy && <p role="status">正在读取工程…</p>}
       {(error || analysis.error) && <p className="notice" role="alert">{error || analysis.error}</p>}
-    </div> : <Review key={entry} mode={mode} info={analysis.info} create={create} close={close} entrySelect={entrySelect}/>}
+    </div> : <Review key={entry} mode={mode} info={analysis.info} prepared={project} create={create} close={close} entrySelect={entrySelect}/>}
   </Dialog>
 }
 
@@ -108,17 +122,16 @@ function StructureOptions({info, options, change}: {
 
 function FilesView({info, result, cleaned}: {info: TexAnalysis; result?: Manuscript; cleaned: boolean}) {
   const retained = new Set(result?.tex?.files.map(f => f.path))
-  const prefix = info.entry.slice(0, info.entry.lastIndexOf('/') + 1)
   const rank = (d: TexDependency) => ['missing', 'external', 'dynamic', 'local', 'system'].indexOf(d.status)
   return <div className="template-files" tabIndex={0}>
     <strong>工程文件 · {1 + info.body.tex!.files.length}</strong>
     <div><span>{info.entry}</span><b>{!result ? '待选择' : cleaned ? `重建为 ${result.tex!.entry}` : '入口'}</b></div>
     {info.body.tex!.files.map(({path}) => {
-      const target = cleaned ? path.startsWith(prefix) ? path.slice(prefix.length) : '' : path
+      const target = cleaned ? templateFilePath(info,path) : path
       const rebuilt = cleaned && info.styles.some(f => f.path === target)
       return <div key={path}><span>{path}</span><b>{!result ? '待选择' : rebuilt ? '重建样式' : retained.has(target) ? '保留' : '移除'}</b></div>
     })}
-    {!!info.skipped && <p>另跳过 {info.skipped} 个缓存、隐藏或不支持的文件。</p>}
+    {!!info.skipped && <p>另跳过 {info.skipped} 个归档、缓存、隐藏项或不支持的文件。</p>}
     <strong>原稿依赖 · {info.dependencies.length}</strong>
     {info.dependencies.slice().sort((a, b) => rank(a) - rank(b)).map((dep, i) => <div key={i}>
       <span>{kinds[dep.kind]}　{dep.from} → {dep.path ?? dep.name}</span>
@@ -141,7 +154,7 @@ function SourceView({body, title}: {body: Manuscript; title: string}) {
   </>
 }
 
-function Review({info, mode, entrySelect, create, close}: Omit<Props, 'initial'> & {info: TexAnalysis; entrySelect: React.ReactNode}) {
+function Review({info, prepared, mode, entrySelect, create, close}: Omit<Props, 'initial'> & {info: TexAnalysis; entrySelect: React.ReactNode}) {
   const opening = mode === 'open'
   const [options, setOptions] = useState<TemplateOptions>({mode: opening ? 'open' : 'layout'})
   const [view, setView] = useState(opening || info.blocked ? '原稿' : '新稿')
@@ -149,7 +162,9 @@ function Review({info, mode, entrySelect, create, close}: Omit<Props, 'initial'>
   const change = (patch: TemplateOptions) => setOptions({...options, ...patch})
   const cleaned = options.mode === 'layout' || options.mode === 'structure'
   const result = useMemo(() => cleaned && info.blocked ? undefined : generateTemplate(info, options), [info, options, cleaned])
-  const originalName = info.entry.split('/').at(-1)!.replace(/\.tex$/i, '')
+  const originalName = entryName(info.entry)
+  const size=useMemo(()=>projectBytes(prepared?.files??[])/1024**2,[prepared])
+  const local=(...kinds:TexDependency['kind'][])=>new Set(info.dependencies.filter(d=>d.status==='local'&&kinds.includes(d.kind)).map(d=>d.path)).size
   const defaultName = opening ? originalName : cleaned ? '未命名文稿' : `${originalName} 副本`
   const external = info.dependencies.filter(d => d.status === 'external' || d.status === 'dynamic').length
   const removed = result ? info.body.tex!.files.length - result.body.tex!.files.length : 0
@@ -168,8 +183,11 @@ function Review({info, mode, entrySelect, create, close}: Omit<Props, 'initial'>
             <strong>{label}</strong><small>{hint}</small>
           </button>)}</div>}
         {opening && <div className="template-stats"><strong>工程概览</strong>
-          <p>{info.body.tex!.files.length + 1} 个文件 · {info.dependencies.length} 处依赖</p>
-          <p>{info.beamer ? 'Beamer 文稿' : 'LaTeX 文稿'} · {info.structure.length} 个结构项</p>
+          <p>{info.body.tex!.files.length + 1} 个文件 · {size<1?`${Math.ceil(size*1024)} KiB`:`${size.toFixed(1)} MiB`}</p>
+          <p>本地类与样式 {local('class','style')} · 字体 {local('font')} · 子文件 {local('source')}</p>
+          <p>{info.beamer ? 'Beamer 文稿' : 'LaTeX 文稿'} · {info.structure.length} 个结构项 · {info.dependencies.length} 处依赖</p>
+          {!!prepared?.archives?.length&&<p>已跳过归档目录 {prepared.archives.join('、')}。可单独选择该目录打开历史版本。</p>}
+          {!info.body.tex!.files.length && !!info.missing.length && <p className="notice">请重新选择包含子文件和样式的工程根目录。</p>}
           <p>将保留工程相对路径，入口以外的文件也会随工程保存。</p>
         </div>}
         {!opening && info.blocked && <p role="alert">{info.blocked} 仅可创建完整副本。</p>}
@@ -196,8 +214,9 @@ function Review({info, mode, entrySelect, create, close}: Omit<Props, 'initial'>
     </div>
     <div className="dialog-actions">
       <label>工程名称<input value={name} maxLength={140} placeholder={defaultName} onChange={e => setName(e.target.value)}/></label>
-      <span>静态预览，未编译</span>
+      {!opening&&<span>静态预览，未编译</span>}
       <button className="secondary" onClick={close}>取消</button>
+      {opening&&window.margin&&<button className="secondary" disabled={!result} onClick={()=>result&&create(result.body,name.trim()||defaultName,result.warnings,true)}>打开并编译</button>}
       <button className="primary" disabled={!result} onClick={() => result && create(result.body, name.trim() || defaultName, result.warnings)}>{action}</button>
     </div>
   </div>

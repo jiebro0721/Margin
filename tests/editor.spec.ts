@@ -6,7 +6,7 @@ import PptxGenJS from 'pptxgenjs'
 import { deflateSync } from 'node:zlib'
 import { Resvg } from '@resvg/resvg-js'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { Document, Header, Math as WordMath, MathFraction, MathRun, Paragraph, Packer, TextRun } from 'docx'
+import { Document, Header, ImageRun, LevelFormat, Math as WordMath, MathFraction, MathRun, Paragraph, Packer, Table, TableCell, TableRow, TextRun, WidthType } from 'docx'
 import { strFromU8, unzipSync } from 'fflate'
 import { decodeProject } from '../src/core/project.ts'
 import { beamerSource } from '../src/core/examples.ts'
@@ -192,6 +192,36 @@ test('workbench: inspect, duplicate, preview, authorize, export a recipe and rem
   await expect(page.locator('.paper-sheet')).toHaveCount(2)
 })
 
+test('folder shortcut and ZIP share primary entry selection, local styles and complete project output',async({editor:{app,page}},info)=>{
+  const root=info.outputPath('reports')
+  for (const dir of ['a','b','illustrations','shared','archive']) await mkdir(join(root,dir),{recursive:true})
+  for (const dir of ['a','b','archive']) await writeFile(join(root,dir,'main.tex'),`\\documentclass{article}\n\\usepackage{../shared/company}\n\\begin{document}\n${dir}\\input{../shared/body}\n\\end{document}`)
+  await writeFile(join(root,'illustrations','graph.tex'),'\\documentclass{standalone}\n\\begin{document}X\\end{document}')
+  await writeFile(join(root,'shared','company.sty'),'\\ProvidesPackage{company}')
+  await writeFile(join(root,'shared','body.tex'),'Shared text.')
+  await pick(app,root);await button(page,'打开工程文件夹').click()
+  await expect(page.locator('.entry-cards button')).toHaveCount(2)
+  await expect(page.getByLabel('入口文件').locator('option[value$=".tex"]')).toHaveCount(3)
+  await page.locator('.entry-cards button').last().click()
+  await expect(page.locator('.template-stats')).toContainText('本地类与样式 1')
+  await expect(page.locator('.template-stats')).toContainText('archive')
+  await expect(page.locator('.template-check')).toContainText('缺失 0 处')
+  await button(page,'打开工程').click();await button(page,'继续编辑').click()
+  await expect(page.locator('.project-overview code')).toHaveText('b/main.tex')
+  await expect(page.locator('.raw-source')).toHaveCount(0)
+  await page.locator('.project-nav-file[title="shared/company.sty"]').click()
+  await expect(page.locator('.build-editor .cm-content')).toContainText('ProvidesPackage')
+  await button(page,'关闭对话框').click()
+  await button(page,'导出').click();await expect(page.getByRole('dialog').getByRole('button',{name:'编译并预览'})).toBeVisible()
+  await expect(page.locator('.export-choices')).not.toContainText('.docx')
+  const zip=info.outputPath('export.zip');await pick(app,zip)
+  await page.locator('.export-choices button').filter({hasText:'.zip'}).click();await button(page,'导出 ZIP').click()
+  await expect.poll(()=>existsSync(zip)).toBe(true)
+  expect(Object.keys(unzipSync(await readFile(zip))).sort()).toEqual(['a/main.tex','b/main.tex','illustrations/graph.tex','shared/body.tex','shared/company.sty'])
+  await button(page,'打开或导入 (Ctrl+O)').click();await expect(page.locator('.entry-cards button')).toHaveCount(2)
+  await button(page,'关闭对话框').click();await pick(app,root);await page.keyboard.press('Control+Shift+o');await expect(page.locator('.entry-cards button')).toHaveCount(2)
+})
+
 test('workbench: multi-file project, template, native compilation, both SyncTeX directions and ZIP',async({editor:{app,page}},info)=>{
   test.setTimeout(100000)
   const root=info.outputPath('多文件 工程'), source=join(root,'主 文稿.tex'),part=join(root,'章节','试验 A.tex')
@@ -232,6 +262,10 @@ test('workbench: multi-file project, template, native compilation, both SyncTeX 
     await page.screenshot({path:info.outputPath('compile.png')})
     const pdf=info.outputPath('compiled.pdf');await pick(app,pdf);await button(page,'导出编译 PDF').click()
     await expect.poll(()=>existsSync(pdf)).toBe(true);expect((await readFile(pdf)).subarray(0,5).toString()).toBe('%PDF-')
+    await button(page,'关闭对话框').click();await expect(page.locator('.output-pages canvas')).toBeVisible()
+    const same=info.outputPath('same.pdf');await output(app,page,same,'PDF');expect((await readFile(same)).equals(await readFile(pdf))).toBe(true)
+    await page.locator('button.status-action').filter({hasText:'工程与编译'}).click()
+    await page.locator('.build-list button').filter({hasText:'试验 A'}).click()
     await code.click();await page.keyboard.press('Control+End');await page.keyboard.insertText(' again')
     await expect(button(page,'导出编译 PDF')).toBeDisabled();await expect(button(page,'定位 PDF')).toBeDisabled()
   }
@@ -744,6 +778,45 @@ test('visual formula: edit a Word fraction, save the project and reopen the expo
   await button(page,'取消').click()
 })
 
+test('Word paper displays real lists, image and editable cells, preview saves the matching DOCX and PDF',async({editor:{app,page}},info)=>{
+  test.setTimeout(140000)
+  const image=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
+  const original=await Packer.toBuffer(new Document({numbering:{config:[{reference:'steps',levels:[{level:0,format:LevelFormat.DECIMAL,text:'（%1）',start:3}]}]},sections:[{children:[
+    ...['第一步','第二步'].map(text=>new Paragraph({text,numbering:{reference:'steps',level:0}})),
+    new Paragraph({children:[new ImageRun({type:'png',data:image,transformation:{width:64,height:32}})]}),
+    new Table({width:{type:WidthType.PERCENTAGE,size:100},rows:[['名称','费用'],['项目 A','30']].map(row=>new TableRow({children:row.map(value=>new TableCell({children:[new Paragraph(value)]}))}))}),
+  ]}]}))
+  const file=info.outputPath('guide.docx');await writeFile(file,original);await open(app,page,file)
+  await expect(page.locator('ol.paper-list li')).toHaveCount(2)
+  await expect(page.locator('.item-bullet')).toHaveText(['（3）','（4）'])
+  await expect(page.locator('img.paper-image')).toHaveJSProperty('naturalWidth',1)
+  await expect(page.locator('.paper-table td')).toHaveCount(4)
+  await expect(page.locator('.raw-source,.paper-missing')).toHaveCount(0)
+  const last=page.locator('.paper-table td [contenteditable]').last()
+  await last.click();await page.keyboard.press('End');await page.keyboard.insertText('0');await expect(last).toHaveText('300')
+  await app.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:0,checkboxChecked:false})})
+  await button(page,'Word 排版预览').click();await expect(page.locator('.output-warning')).toContainText('已取消')
+  await expect(button(page,'导出 PDF')).toBeDisabled();await expect(page.locator('.output-dialog .word-preview')).toContainText('300')
+  await page.getByRole('button',{name:/改用编辑视图生成 PDF/}).click()
+  await expect(page.locator('.output-pages canvas')).toBeVisible()
+  await expect(page.locator('.output-pages .build-bar')).toContainText('与 Word 分页可能不同')
+  if (process.env.MARGIN_TEST_WORD) {
+    await app.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1,checkboxChecked:false})})
+    await button(page,'用 Word 重新排版').click()
+    await expect(page.locator('.output-pages .build-bar')).toContainText('Microsoft Word',{timeout:100000})
+    await expect(page.locator('.output-pages canvas')).toBeVisible({timeout:100000})
+    const pdf=info.outputPath('preview.pdf'),other=info.outputPath('export.pdf')
+    await pick(app,pdf);await button(page,'导出 PDF').click();await expect.poll(()=>existsSync(pdf)).toBe(true)
+    await output(app,page,other,'PDF');expect((await readFile(other)).equals(await readFile(pdf))).toBe(true)
+    await button(page,'Word 排版预览').click()
+  }
+  const copy=info.outputPath('changed.docx');await pick(app,copy);await button(page,'导出 DOCX').click();await expect.poll(()=>existsSync(copy)).toBe(true)
+  const changed=unzipSync(await readFile(copy)),parts=unzipSync(original)
+  for (const part in parts) if(part!=='word/document.xml') expect(Buffer.from(parts[part]).equals(changed[part])).toBe(true)
+  expect(strFromU8(changed['word/document.xml'])).toContain('300')
+  await open(app,page,copy);await expect(last).toHaveText('300');expect((await readFile(file)).equals(original)).toBe(true)
+})
+
 test('Word original remains immutable through edits, comparison, export and save conflict', async ({editor:{app,page}},info) => {
   const file = info.outputPath('input.docx'), project = info.outputPath('word.margin')
   const before = await Packer.toBuffer(new Document({sections:[{children:[new Paragraph('原文要点：森林。'),new Paragraph('下一段。')]}]}))
@@ -844,6 +917,16 @@ test('Beamer stays a manuscript, an explicitly derived slide deck edits and reim
   await page.getByRole('tab',{name:'两帧',exact:true}).click()
   await expect(page.locator('.paper-stack')).not.toContainText('仅在演示副本中')
   expect(await readFile(file,'utf8')).toBe(beamerSource)
+})
+
+test('desktop print preview and export use one PDF snapshot until the document changes',async({editor:{app,page}},info)=>{
+  await page.keyboard.press('Control+p');await expect(page.locator('.output-pages canvas')).toBeVisible()
+  await expect(page.locator('.output-pages .build-bar')).toContainText('1 / 2')
+  const preview=info.outputPath('preview.pdf'),other=info.outputPath('export.pdf')
+  await pick(app,preview);await button(page,'导出 PDF').click();await expect.poll(()=>existsSync(preview)).toBe(true)
+  await output(app,page,other,'PDF');expect((await readFile(other)).equals(await readFile(preview))).toBe(true)
+  await page.locator('.paper-run').first().click();await page.keyboard.insertText('More')
+  await button(page,'导出').click();await expect(page.locator('dialog .explanation').first()).not.toContainText('直接保存')
 })
 
 test('offline print and PDF.js: real PDF text, page count and original paper reference', async ({editor:{app,page}}, info) => {

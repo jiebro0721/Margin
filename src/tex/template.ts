@@ -1,14 +1,15 @@
 import { unzipSync, zipSync } from 'fflate'
 import type { Manuscript, TexEngine, TexFile } from '../core/model.ts'
-import { texText as textFile, toBase64 } from '../core/project.ts'
+import { texLimits, texText as textFile, toBase64, fromBase64 } from '../core/project.ts'
 import { beamerFrames } from '../core/tex.ts'
 import { afterOptions, escapeTex, skipSpace, tokenize, type Token } from '../core/tex-text.ts'
 import { snapshot } from './files.ts'
 
 const MiB = 1024 * 1024
-const maxBytes = 32 * MiB, maxFile = 16 * MiB, maxText = 8 * MiB, maxCount = 512
+const {total:maxBytes, binary:maxFile, text:maxText, files:maxCount} = texLimits
+const zipLimit = 240 * MiB
 const binaryFile = /\.(?:png|jpe?g|pdf|otf|ttf|ttc)$/i
-const cache = /^(?:\.|_minted(?:-|$)|(?:__MACOSX|node_modules|_margin_build|build|dist|out|cache|tmp|__pycache__|history)$)/i
+const cache = /^(?:\.|_minted(?:-|$)|(?:__MACOSX|node_modules|_margin_build|_margin_src|build|dist|out|cache|tmp|__pycache__|history)$)/i
 const badEntry = /(?:^|\/)[-&%]|[{}#$^%]/
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', {fatal: true})
@@ -53,21 +54,17 @@ function inventory() {
   return {accept, get skipped() { return skipped }}
 }
 
-function binary(data: string, limit: number) {
+function binarySize(data: string, limit: number) {
   if (data.length > Math.ceil(limit / 3) * 4) throw Error('文件超过大小上限。')
-  if (!data || data.length % 4 || !/^[a-z0-9+/]*={0,2}$/i.test(data)) throw Error('工程中的二进制文件编码无效。')
-  const decoded = atob(data)
-  if (btoa(decoded) !== data) throw Error('工程中的二进制文件编码无效。')
-  if (decoded.length > limit) throw Error('文件超过大小上限。')
-  const bytes = new Uint8Array(decoded.length)
-  for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i)
-  return bytes
+  const tail=data.slice(-4)
+  if (!data || data.length % 4 || !/^[a-z0-9+/]*={0,2}$/i.test(data) || btoa(atob(tail)) !== tail) throw Error('工程中的二进制文件编码无效。')
+  const size=data.length/4*3-(tail.endsWith('==')?2:tail.endsWith('=')?1:0)
+  if (size > limit) throw Error('文件超过大小上限。')
+  return size
 }
 
-function readZip(zip: TexFile) {
-  checkPath(zip.path)
-  if (!zip.base64 || zip.text !== undefined) throw Error('请选择有效的 ZIP 压缩包。')
-  const data = binary(zip.base64, maxBytes)
+function readZip(data: Uint8Array) {
+  if (!data.length || data.length>zipLimit) throw Error('请选择 240 MiB 以内的 ZIP 工程包。')
   const index = inventory(), sizes = new Map<string, number>(), hiddenDirs = new Set<string>()
   let hidden = 0
   const contents = unzipSync(data, {
@@ -97,9 +94,17 @@ function readZip(zip: TexFile) {
     const bytes = contents[path]
     if (bytes?.length !== size) throw Error('ZIP 文件长度不一致。')
     if (textFile.test(path)) {
-      try { files.push({path, text: decoder.decode(bytes)}) }
-      catch { throw Error(`请将 ${path} 另存为 UTF-8。`) }
-    } else files.push({path, base64: toBase64(bytes)})
+      try {
+        const text=decoder.decode(bytes)
+        if(text.includes('\0')) throw Error()
+        files.push({path, text})
+      } catch {
+        if (/\.(?:dat|csv|txt)$/i.test(path)) {hidden++;continue}
+        throw Error(`请将 ${path} 另存为 UTF-8。`)
+      }
+    } else if (bytes.length) files.push({path, base64: toBase64(bytes)})
+    else hidden++
+    delete contents[path]
   }
   return {files, skipped: index.skipped + hidden}
 }
@@ -115,11 +120,10 @@ function checkedFiles(input: TexFile[], archive?: Record<string, Uint8Array>) {
       files.push({path, text})
       if (archive) archive[path] = data
     } else if (typeof base64 === 'string' && text === undefined) {
-      const data = binary(base64, maxFile)
-      if (!index.accept(path, data.length)) continue
+      if (!index.accept(path, binarySize(base64, maxFile))) continue
       if (!binaryFile.test(path)) throw Error(`请使用 UTF-8 文本保存 ${path}。`)
       files.push({path, base64})
-      if (archive) archive[path] = data
+      if (archive) archive[path] = fromBase64(base64)
     } else throw Error('工程文件内容不完整。')
   }
   if (archive && index.skipped) throw Error('工程包含不支持导出的文件，请检查文件列表。')
@@ -128,7 +132,7 @@ function checkedFiles(input: TexFile[], archive?: Record<string, Uint8Array>) {
 
 function allFiles(body: Manuscript): TexFile[] {
   const {entry, files} = snapshot(body)
-  if (!/\.tex$/i.test(entry) || badEntry.test(entry)) throw Error('请指定合法的 .tex 入口。')
+  if (!/\.(?:tex|ltx)$/i.test(entry) || badEntry.test(entry)) throw Error('请指定合法的 .tex 或 .ltx 入口。')
   return files
 }
 
@@ -172,25 +176,44 @@ export interface TexProject {
   preferred?: string
   engine?: TexEngine
   skipped: number
+  archives?: string[]
+}
+
+export function entryFiles(files: TexFile[], preferred?: string) {
+  return files.filter(f => /\.(tex|ltx)$/i.test(f.path) && !badEntry.test(f.path) && (f.path === preferred || hasClass(f.text!))).map(f => f.path)
+}
+
+export function mainEntries(entries: string[]) {
+  const named=entries.filter(path=>/(?:^|\/)(?:main|root|master|index|thesis|paper|report|book|slides|document)\.(?:tex|ltx)$/i.test(path))
+  return named.length ? named : entries
 }
 
 /** A directory or archive can contain several independent documents. */
-export function parseTexProject(input: TexFile[] | Manuscript): TexProject {
-  const current = !Array.isArray(input)
-  const selected = current ? allFiles(input) : input
+export function parseTexProject(input: TexFile[] | Manuscript | Uint8Array): TexProject {
+  const current = !Array.isArray(input) && !(input instanceof Uint8Array)
+  const selected = current ? allFiles(input) : Array.isArray(input) ? input : []
   let zip: ReturnType<typeof readZip> | undefined
-  if (!current && selected.length === 1 && /\.zip$/i.test(selected[0].path)) {
-    try { zip = readZip(selected[0]) }
+  if (input instanceof Uint8Array || !current && selected.length === 1 && /\.zip$/i.test(selected[0].path)) {
+    try {
+      if (input instanceof Uint8Array) zip=readZip(input)
+      else {
+        const item=selected[0]
+        checkPath(item.path)
+        if(!item.base64 || item.text!==undefined) throw Error('请选择有效的 ZIP 压缩包。')
+        binarySize(item.base64,zipLimit)
+        zip=readZip(fromBase64(item.base64))
+      }
+    }
     catch (e) {
       if (e instanceof Error && 'code' in e) throw Error('无法解压 ZIP，请检查压缩包是否完整，或改选文件夹。')
       throw e
     }
   }
-  const {files, skipped} = checkedFiles(zip?.files ?? selected)
+  const {files, skipped} = zip ?? checkedFiles(selected)
   const preferred = current ? selected[0].path : undefined
-  const entries = files.filter(f => /\.tex$/i.test(f.path) && !badEntry.test(f.path) && (f.path === preferred || hasClass(f.text!))).map(f => f.path)
+  const entries = entryFiles(files,preferred)
   if (!entries.length) throw Error('没有找到含 \\documentclass 的入口。若只选了子文件，请补选主文件或整个工程。')
-  return {files, entries, preferred, engine: current ? input.tex?.engine : undefined, skipped: skipped + (zip?.skipped ?? 0)}
+  return {files, entries, preferred, engine: current ? input.tex?.engine : undefined, skipped}
 }
 
 type Kind = 'source' | 'class' | 'style' | 'font' | 'graphic' | 'bib' | 'data'
@@ -204,66 +227,191 @@ export interface TexDependency {
 
 const commands = new Map<string, Kind>()
 for (const [kind, names] of Object.entries({
-  source: 'input include subfile import subimport includefrom subincludefrom',
+  source: 'input @@input include subfile subfileinclude import subimport includefrom subincludefrom inputfrom subinputfrom InputIfFileExists',
   class: 'documentclass LoadClass LoadClassWithOptions',
-  style: 'usepackage RequirePackage RequirePackageWithOptions usetheme usecolortheme usefonttheme useinnertheme useoutertheme bibliographystyle',
+  style: 'usepackage RequirePackage RequirePackageWithOptions usetheme usecolortheme usefonttheme useinnertheme useoutertheme bibliographystyle RequireBibliographyStyle RequireCitationStyle',
   graphic: 'includegraphics includepdf pgfimage',
   bib: 'bibliography addbibresource addglobalbib addsectionbib',
-  font: 'setmainfont setsansfont setmonofont setmathfont setCJKmainfont setCJKsansfont setCJKmonofont',
+  font: 'setmainfont setsansfont setmonofont setmathfont setCJKmainfont setCJKsansfont setCJKmonofont setCJKfamilyfont newfontfamily newfontface renewfontfamily renewfontface newCJKfontfamily newCJKfontface fontspec CJKfontspec',
   data: 'lstinputlisting inputminted pgfplotstableread',
 })) for (const name of names.split(' ')) commands.set('\\' + name, kind as Kind)
 
 const extensions: Record<Kind, string[]> = {
-  source: ['tex', 'ltx', 'tikz', 'pgf', 'def', 'bbl'], class: ['cls'], style: ['sty'], graphic: ['pdf', 'png', 'jpg', 'jpeg'],
+  source: ['tex', 'ltx', 'tikz', 'pgf', 'def', 'bbl', 'clo', 'cfg', 'fd', 'ldf', 'sty', 'cls'], class: ['cls'], style: ['sty'], graphic: ['pdf', 'png', 'jpg', 'jpeg'],
   bib: ['bib'], font: ['otf', 'ttf', 'ttc'], data: ['csv', 'dat', 'txt'],
 }
 const directoryOf = (path: string) => path.slice(0, path.lastIndexOf('/') + 1)
+const pathKey = (path: string) => path.normalize('NFC').toUpperCase()
+const externalPath = /^(?:[a-z][\w+.-]*:|[/~|]|\\\\)/i
+const dynamicPath = /[\\{}$%#^<>|*\x00-\x1f]/
+const literal = (value: string) => value.replace(/(?<!\\)%[^\r\n]*(?:\r\n?|\n)?[ \t]*/g, '').trim().replace(/^"(.*)"$/, '$1')
 
-/** Only look up names in the selected set. An unresolved system package is not a missing local file. */
-function resolve(files: Map<string, TexFile>, entry: string, from: string, kind: Kind, name: string,
-    command: string, graphics: string[]): TexDependency {
-  const info = {from, kind, name: name.slice(0, 240) || command}
-  if (/^(?:[a-z]+:|[/~|]|\\\\)|(?:^|[\\/])\.\.(?:[\\/]|$)/i.test(name)) return {...info, status: 'external'}
-  if (!name || name.length > 240 || /[\\{}$%#^<>|\x00-\x1f]/.test(name)) return {...info, status: 'dynamic'}
-  const suffixes = command === '\\bibliographystyle' ? ['bst'] : extensions[kind]
-  const paths = [directoryOf(entry), directoryOf(from)]
-  if (kind === 'graphic') for (const dir of graphics) paths.push(directoryOf(entry) + dir)
-  for (const dir of new Set(paths)) {
-    const path = (dir + name).replace(/(^|\/)\.\//g, '$1')
-    for (const file of [path, ...suffixes.map(ext => path + '.' + ext)]) {
-      if (files.has(file) && suffixes.some(ext => file.toLowerCase().endsWith('.' + ext))) return {...info, path: file, status: 'local'}
-    }
+/** Resolve only virtual project names. A parent at the root fails, even if a later segment would re-enter it. */
+function projectPath(base: string, name: string) {
+  const parts = base.split('/').filter(Boolean)
+  for (const part of name.split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..') {
+      if (!parts.length) return
+      parts.pop()
+    } else parts.push(part)
   }
-  const system = !name.includes('/') && (kind === 'style' && !/\.(?:sty|bst)$/i.test(name) ||
-    kind === 'font' && !binaryFile.test(name) || kind === 'class' && /^(?:(?:ctex|scr)?(?:art(?:icle)?|book|rep(?:ort)?|beamer)|letter|memoir|standalone|elsarticle|IEEEtran|amsart|acmart|revtex[\d-]*)$/.test(name))
-  return {...info, status: system ? 'system' : 'missing'}
+  return parts.join('/')
 }
 
-function references(tokens: Token[], source: string, i: number, kind: Kind) {
+interface SearchPaths {
+  dirs: string[]
+  uncertain?: 'dynamic' | 'external'
+}
+
+function searchPaths(tokens: Token[], text: string, index: number, root: string, from: string) {
+  const paths: SearchPaths = {dirs: []}
+  const start = skipSpace(tokens, index), end = tokens[start]?.close
+  if (tokens[start]?.value !== '{' || end === undefined) return paths
+  for (let i = skipSpace(tokens, start + 1); i < end; ) {
+    const arg = group(tokens, text, i)
+    if (!arg || paths.dirs.length >= 96) { paths.uncertain = 'dynamic'; break }
+    i = skipSpace(tokens, arg.end + 1)
+    const name = literal(arg.value)
+    if (externalPath.test(name)) { paths.uncertain = 'external'; continue }
+    if (name.length > 240 || dynamicPath.test(name)) { paths.uncertain = 'dynamic'; continue }
+    const dirs = [root, '', directoryOf(from)].map(base => projectPath(base, name)).filter(dir => dir !== undefined)
+    if (!dirs.length) paths.uncertain = 'external'
+    for (const dir of dirs) if (!paths.dirs.includes(dir)) paths.dirs.push(dir)
+  }
+  return paths
+}
+
+/** Only look up names in the selected set. An unresolved system package is not a missing local file. */
+function resolve(index: Map<string, string>, root: string, from: string, kind: Kind, name: string,
+    command: string, inputs: SearchPaths, graphics: SearchPaths): TexDependency {
+  const info = {from, kind, name: name.slice(0, 240) || command}
+  if (externalPath.test(name)) return {...info, status: 'external'}
+  if (!name || name.length > 240 || dynamicPath.test(name)) return {...info, status: 'dynamic'}
+  const suffixes = command === '\\bibliographystyle' ? ['bst'] : command === '\\RequireBibliographyStyle' ? ['bbx']
+    : command === '\\RequireCitationStyle' ? ['cbx'] : extensions[kind]
+  const bases = [root, '', directoryOf(from)]
+  if (bases.every(base => projectPath(base, name) === undefined)) return {...info, status: 'external'}
+  const dirs = new Set([root, ...(kind === 'graphic' ? graphics.dirs : []), ...inputs.dirs, ...bases])
+  const exact = suffixes.some(ext => name.toLowerCase().endsWith('.' + ext))
+  for (const dir of dirs) {
+    const candidate = projectPath(dir, name)
+    if (!candidate) continue
+    const key = pathKey(candidate)
+    for (const ext of exact ? [''] : suffixes) {
+      const path = index.get(ext ? key + '.' + ext.toUpperCase() : key)
+      if (path) return {...info, path, status: 'local'}
+    }
+  }
+  const system = !name.includes('/') && (kind === 'style' && !exact || kind === 'font' && !binaryFile.test(name) ||
+    kind === 'class' && /^(?:(?:ctex|scr|ext)?(?:art(?:icle)?|book|rep(?:ort)?|beamer)|scrreprt|letter|memoir|standalone|subfiles|elsarticle|IEEEtran|amsart|amsbook|acmart|revtex[\d-]*)$/.test(name))
+  const uncertain = kind === 'graphic' ? graphics.uncertain ?? inputs.uncertain : inputs.uncertain
+  return {...info, status: system ? 'system' : uncertain ?? 'missing'}
+}
+
+function fontOptions(value: string, defaults?: Map<string, string>) {
+  const options = new Map(defaults)
+  const option = /\b(Path|Extension|(?:Upright|Bold|Italic|BoldItalic|Slanted|BoldSlanted|SmallCaps)Font)\s*=\s*(?:\{([^{}]*)\}|([^,\]{}]*))/gi
+  for (const match of literal(value).matchAll(option)) options.set(match[1].toLowerCase(), literal(match[2] ?? match[3]))
+  return options
+}
+
+/** fontspec accepts options on either side of the face, and a separate control sequence for named families. */
+function fontReferences(tokens: Token[], source: string, i: number, defaults: Map<string, string>) {
   const cmd = tokens[i].value
+  let arg = afterOptions(tokens, i + 1)
+  if (/family|face/.test(cmd)) {
+    const family = group(tokens, source, arg)
+    arg = afterOptions(tokens, (family?.end ?? arg) + 1)
+  }
+  const first = group(tokens, source, arg)
+  if (!first) return ['']
+  const after = skipSpace(tokens, first.end + 1), end = tokens[after]?.close
+  const before = source.slice(tokens[i].end, tokens[arg].start)
+  const trailing = tokens[after]?.value === '[' && end !== undefined ? source.slice(tokens[after].start, tokens[end].end) : ''
+  const options = fontOptions(before + ',' + trailing, defaults)
+  const path = options.get('path') ?? '', ext = options.get('extension') ?? '', family = literal(first.value)
+  const faces = [options.get('uprightfont') || '*']
+  for (const [key, value] of options) if (key.endsWith('font') && key !== 'uprightfont' && value) faces.push(value)
+  const names = faces.map(pattern => {
+    if (pattern.length > 240 || family.length > 240 || path.length > 240 || ext.length > 240) return ''
+    const face = pattern.replaceAll('*', () => family)
+    const prefix = !path || externalPath.test(face) ? '' : path.endsWith('/') ? path : path + '/'
+    const suffix = !ext || /\.(?:otf|ttf|ttc)$/i.test(face) ? '' : ext.startsWith('.') ? ext : '.' + ext
+    return prefix + face + suffix
+  })
+  return [...new Set(names)]
+}
+
+function references(tokens: Token[], source: string, i: number, kind: Kind, defaults: Map<string, string>) {
+  const cmd = tokens[i].value
+  if (kind === 'font') return fontReferences(tokens, source, i, defaults)
   const arg = afterOptions(tokens, i + 1)
   const first = group(tokens, source, arg)
   let name = first?.value ?? ''
-  if (first && /^\\(?:(?:sub)?(?:import|includefrom)|inputminted)$/.test(cmd)) {
+  if (first && /^\\(?:(?:sub)?(?:import|includefrom|inputfrom)|inputminted)$/.test(cmd)) {
     const second = group(tokens, source, first.end + 1)
-    name = second ? (cmd === '\\inputminted' ? '' : first.value) + second.value : ''
-  } else if (!first && cmd === '\\input') name = tokens[arg]?.value ?? ''
-  if (kind === 'font' && first) {
-    const after = skipSpace(tokens, first.end + 1)
-    const options = source.slice(tokens[i].end, tokens[arg].start) + (tokens[after]?.value === '[' && tokens[after].close !== undefined
-      ? source.slice(tokens[after].start, tokens[tokens[after].close!].end) : '')
-    name = (options.match(/\bPath\s*=\s*\{?([^,\]}]+)/i)?.[1]?.trim() ?? '') + name
-  }
+    const dir = literal(first.value), file = literal(second?.value ?? '')
+    name = !file || cmd === '\\inputminted' || !dir || externalPath.test(file) ? file : dir.replace(/\/?$/, '/') + file
+  } else if (!first && (cmd === '\\input' || cmd === '\\@@input')) name = tokens[arg]?.value ?? ''
+  name = literal(name)
   const theme = /^\\use(\w*theme)$/.exec(cmd)
-  return (kind === 'style' || cmd === '\\bibliography' ? name.split(',') : [name])
-    .map(s => (theme ? 'beamer' + theme[1] : '') + s.trim().replace(/^"(.*)"$/, '$1'))
+  return (kind === 'style' || cmd === '\\bibliography' ? name.split(',', 2001) : [name])
+    .map(s => (theme ? 'beamer' + theme[1] : '') + literal(s))
 }
 
-function detectEngine(source: string): TexEngine {
+/** Recognize literal parameter forwarding only. Never evaluate a macro, a branch or a computed filename. */
+interface ForwardedFile {
+  kind: 'graphic' | 'source'
+  parameter: number
+  prefix: string
+  suffix: string
+  variable?: string
+}
+
+function forwardedFile(tokens: Token[], source: string, start: number): ForwardedFile | undefined {
+  const end = tokens[start]?.close
+  if (tokens[start]?.value !== '{' || end === undefined || end - start > 4096) return
+  let result: ForwardedFile | undefined
+  for (let i = start + 1; i < end; i++) {
+    const cmd = tokens[i].value
+    if (/^\\(?:if\w*|else|fi|csname|expandafter|(?:re)?newcommand)$/.test(cmd)) return
+    let variable: string | undefined
+    if (cmd === '\\def') {
+      const target = skipSpace(tokens, i + 1)
+      variable = tokens[target]?.value
+      if (!variable?.startsWith('\\') || group(tokens, source, target + 1)?.value !== '#1') return
+    }
+    const kind = variable ? 'graphic' : commands.get(cmd)
+    if (kind !== 'graphic' && kind !== 'source') continue
+    const pattern = variable ? '#1' : references(tokens, source, i, kind, new Map())[0]
+    const match = /^([^#\\{}]*)#([1-9])([^#\\{}]*)$/.exec(pattern)
+    if (result || !match || pattern.length > 240) return
+    result = {kind, parameter: Number(match[2]), prefix: match[1], suffix: match[3], variable}
+  }
+  return result
+}
+
+function forwardedName(tokens: Token[], source: string, i: number, file: ForwardedFile) {
+  for (let n = 1; n <= file.parameter; n++) {
+    const arg = group(tokens, source, i + 1)
+    if (!arg) return ''
+    if (n === file.parameter) return file.prefix + literal(arg.value) + file.suffix
+    i = arg.end
+  }
+  return ''
+}
+
+function detectEngine(source: string, dependencies: TexDependency[], lua: boolean, xe: boolean): TexEngine {
   const hint = /^\s*%\s*!\s*tex\s+(?:ts-)?program\s*=\s*(xelatex|pdflatex|lualatex)\b/im.exec(source.slice(0, 4096))
   if (hint) return hint[1].toLowerCase() as TexEngine
-  if (/\\directlua\b|\b(?:luacode|luatexja|luaotfload)\b/i.test(source)) return 'lualatex'
-  return /ctex|fontspec|xeCJK|\\set(?:CJK)?mainfont|[\u3400-\u9fff]/i.test(source) ? 'xelatex' : 'pdflatex'
+  for (const dep of dependencies) {
+    if (dep.kind === 'font') xe = true
+    if (dep.kind !== 'class' && dep.kind !== 'style') continue
+    if (/(?:^|\/)(?:luacode|luatexja|luaotfload)\b/i.test(dep.name)) lua = true
+    if (/(?:^|\/)(?:ctex|fontspec|xeCJK|unicode-math)/i.test(dep.name)) xe = true
+  }
+  return lua ? 'lualatex' : xe ? 'xelatex' : 'pdflatex'
 }
 
 export interface StructureItem {
@@ -331,41 +479,93 @@ function layoutCommand(tokens: Token[], source: string, i: number, omitted: Set<
   }
 }
 
+/** The rebuilt entry moves to the root. Reserve its local tree first, then place original sibling resources. */
+function rebuiltPaths(files: TexFile[], root: string) {
+  const paths = new Map<string, string>(), names = new Set<string>(), directories = new Set<string>()
+  function reserve(path: string) {
+    const key = pathKey(path)
+    if (names.has(key) || directories.has(key)) return false
+    const parents: string[] = []
+    for (let i = key.indexOf('/'); i >= 0; i = key.indexOf('/', i + 1)) {
+      const dir = key.slice(0, i)
+      if (names.has(dir)) return false
+      parents.push(dir)
+    }
+    names.add(key)
+    for (const parent of parents) directories.add(parent)
+    return true
+  }
+  for (const {path} of files) if (path.startsWith(root)) {
+    const local = path.slice(root.length)
+    reserve(local)
+    paths.set(path, local)
+  }
+  let serial = 0
+  for (const {path} of files) if (!paths.has(path)) {
+    let target = path
+    while (!reserve(target)) {
+      const prefix = `attachment-${++serial}-`
+      target = prefix + path.slice(path.lastIndexOf('/') + 1)
+      if (target.length > 220) target = prefix + 'file' + path.slice(path.lastIndexOf('.'))
+    }
+    paths.set(path, target)
+  }
+  return paths
+}
+
 export function analyzeTexProject(project: TexProject, entry = project.preferred ?? (project.entries.length === 1 ? project.entries[0] : '')) {
   if (!project.entries.includes(entry)) throw Error('请选择一个入口文件。')
   const files = new Map(project.files.map(file => [file.path, file]))
+  const index = new Map(project.files.map(file => [pathKey(file.path), file.path]))
   const source = files.get(entry)!.text!, tokens = limitedTokens(source), bounds = boundaries(tokens)
-  const engine = entry === project.preferred && project.engine || detectEngine(source)
-  const body: Manuscript = {kind: 'manuscript', source, tex: {entry, engine, files: project.files.filter(f => f.path !== entry)}}
   const dependencies: TexDependency[] = [], structure: StructureItem[] = [], styles: TexFile[] = []
-  const layout: string[] = [], graphics: string[] = []
+  const layout: string[] = []
+  const wrappers = new Map<string, ForwardedFile>(), imageVariables = new Set<string>()
+  let inputs: SearchPaths = {dirs: []}, graphics: SearchPaths = {dirs: []}, defaults = new Map<string, string>()
   const risks = new Set<string>(), omitted = new Set<string>(), visited = new Set<string>()
   const root = directoryOf(entry)
+  let lua = false, xe = false
   let documentClass = '', cover = false, titlePage = false, truncated = false, tokenCount = 0
   let blocked = bounds ? '' : '无法确认文档类和完整的 document 边界，不能安全分离正文。'
 
-  function scan(path: string, parts: Token[], includeBody: boolean, style: boolean, level: number) {
+  function scan(path: string, parts: Token[], includeBody: boolean, style: boolean, level: number, parentLayout?: string[]) {
     if (visited.has(path)) return
     tokenCount += parts.length
     if (level > 48 || tokenCount > 750_000) { truncated = true; return }
     visited.add(path)
     const text = files.get(path)!.text!, main = path === entry
-    const directives: string[] = main ? layout : []
+    // A preamble input is expanded in place, using the same allow-list as its parent.
+    const directives: string[] = main ? layout : parentLayout ?? []
     if ((parts.at(-1)?.end ?? 0) < text.length) truncated = true
     const frames = includeBody && !truncated && /\\(?:begin\s*\{\s*frame\s*\}|frame\b)/.test(text)
       ? new Map(beamerFrames(text).map(frame => [frame.start, frame])) : undefined
-    let depth = 0, frameEnd = 0, definitionName = -1
+    let depth = 0, frameEnd = 0, definitionName = -1, conditional = 0
     for (let i = 0; i < parts.length; i++) {
       const {value: cmd, env, start} = parts[i]
       if (main && bounds && i > bounds.end) break
       if (cmd === '{') depth++
       if (cmd === '}') depth--
+      if (!xe && !cmd.startsWith('%') && /[\u3400-\u9fff]|^\\XeTeX/.test(cmd)) xe = true
       if (!cmd.startsWith('\\')) continue
       const inBody = includeBody && (!main || !!bounds && i > bounds.begin)
-      const inLayout = !depth && (style || main && !!bounds && i < bounds.begin)
+      const inLayout = !depth && (style || !!parentLayout || main && !!bounds && i < bounds.begin)
       if (identity.test(cmd) || dynamic.test(cmd)) risks.add(cmd)
       if (i === definitionName) continue
-      if (/^\\(?:[egx]?def|(?:re)?newcommand|providecommand|(?:Re)?NewDocumentCommand|let)$/.test(cmd)) definitionName = afterOptions(parts, i + 1)
+      if (cmd === '\\directlua') lua = true
+      if (/^\\(?:[egx]?def|(?:re)?newcommand|providecommand|DeclareRobustCommand|(?:Re)?NewDocumentCommand|let)$/.test(cmd)) {
+        const at = afterOptions(parts, i + 1), braced = group(parts, text, at)
+        definitionName = braced ? skipSpace(parts, at + 1) : at
+        const name = parts[definitionName]?.value
+        if (!depth && name?.startsWith('\\')) {
+          let body = skipSpace(parts, (braced?.end ?? at) + 1)
+          if (name === '\\input@path') inputs = searchPaths(parts, text, body, root, path)
+          if (parts[body]?.value === '[' && parts[body].close !== undefined) body = skipSpace(parts, parts[body].close! + 1)
+          else if (/^(?:#[1-9])+$/.test(parts[body]?.value ?? '')) body = skipSpace(parts, body + 1)
+          const file = forwardedFile(parts, text, body)
+          if (file) wrappers.set(name, file)
+          else wrappers.delete(name)
+        }
+      }
       if (main && !depth && cmd === '\\documentclass') documentClass = group(parts, text, afterOptions(parts, i + 1))?.value ?? ''
       if (inBody && !depth) {
         if (cmd === '\\begin' && env === 'titlepage') titlePage = true
@@ -384,49 +584,77 @@ export function analyzeTexProject(project: TexProject, entry = project.preferred
         }
         if (structure.length > 1000) { truncated = true; return }
       }
-      if (cmd === '\\graphicspath') {
+      if (!depth && cmd === '\\graphicspath') graphics = searchPaths(parts, text, i + 1, root, path)
+      if (!depth && cmd === '\\defaultfontfeatures') {
         const arg = group(parts, text, i + 1)
-        if (arg) for (const dir of arg.value.matchAll(/\{([^{}\\]+)\}/g)) {
-          if (graphics.length >= 32) break
-          if (dir[1].length <= 240 && !dir[1].includes('..')) graphics.push(dir[1])
-        }
+        if (arg) defaults = fontOptions(arg.value)
+      }
+      if (!depth && /^\\if(?:case|cat|csname|defined|dim|eof|false|fontchar|hbox|hmode|inner|mmode|num|odd|true|vbox|vmode|void|x|XeTeX|LuaTeX|PDFTeX)?$/i.test(cmd)) conditional++
+      if (!depth && cmd === '\\fi' && conditional) conditional--
+      if (!depth && !conditional && !main && cmd === '\\endinput') break
+      if (!inBody && /^\\(?:if\w*|If\w+|else|fi|DeclareOption|ProcessOptions|ExplSyntaxOn|InputIfFileExists)$/.test(cmd)) {
+        blocked ||= `导言或本地样式中有 ${cmd}，无法可靠判断版式分支。`
       }
       const safe = inLayout ? layoutCommand(parts, text, i, omitted) : undefined
       if (safe) directives.push(safe)
       else if (inLayout) {
         omitted.add(cmd)
-        if (cmd === '\\documentclass' || /^\\(?:catcode|csname|if\w*|else|fi|let|endinput|begin|end|directlua)$/.test(cmd)) {
+        if (/^\\(?:documentclass|catcode|csname|let|endinput|begin|end|directlua)$/.test(cmd)) {
           blocked ||= `导言或本地样式中有 ${cmd}，无法可靠判断版式边界。`
+        } else if (!main && !identity.test(cmd) && !/^\\(?:(?:re)?newcommand|providecommand|makeatletter|makeatother|graphicspath)$/.test(cmd) &&
+            commands.get(cmd) !== 'source' && commands.get(cmd) !== 'font') {
+          blocked ||= `本地样式中的 ${cmd} 无法安全重建。`
         }
       }
-      const kind = commands.get(cmd)
+      const forwarded = wrappers.get(cmd)
+      const file = forwarded && (!forwarded.variable || imageVariables.has(forwarded.variable)) ? forwarded : undefined
+      const kind = file?.kind ?? commands.get(cmd)
       if (!kind) continue
-      for (const name of references(parts, text, i, kind)) {
+      const names = file ? [forwardedName(parts, text, i, file)] : references(parts, text, i, kind, defaults)
+      for (const name of names) {
         if (dependencies.length >= 2000) { truncated = true; return }
-        const dep = resolve(files, entry, path, kind, name, cmd, graphics)
+        if (kind === 'graphic' && /^\\[a-zA-Z@]+$/.test(name)) imageVariables.add(name)
+        const dep = resolve(index, root, path, kind, name, cmd, inputs, graphics)
+        if (dep.status === 'missing' && (conditional || cmd === '\\InputIfFileExists' || depth && !inBody)) dep.status = 'dynamic'
         dependencies.push(dep)
-        if (inLayout && kind === 'font' && dep.status === 'system' && /^[\p{L}\p{N} -]{1,100}$/u.test(name)) {
+        if (inLayout && kind === 'font' && names.length === 1 && /^\\set(?:CJK)?(?:main|sans|mono|math)font$/.test(cmd) &&
+            dep.status === 'system' && /^[\p{L}\p{N} -]{1,100}$/u.test(name)) {
           directives.push(`${cmd}{${name}}`)
           omitted.delete(cmd)
+        } else if (inLayout && !main && kind === 'font') {
+          blocked ||= '本地样式依赖文件字体或自定义字族，无法安全重建。'
         }
         if (dep.status === 'external' || dep.status === 'dynamic') risks.add(cmd)
         const local = dep.path
-        if (local && !truncated && !depth && !visited.has(local) && (kind === 'source' || kind === 'style' || kind === 'class')) {
-          const useStyle = !!safe && kind !== 'source' && /\.(?:cls|sty)$/i.test(local)
-          scan(local, limitedTokens(files.get(local)!.text!), inBody && kind === 'source', useStyle, level + 1)
+        if (inLayout && (!local && kind === 'source' || !safe && kind === 'style' && named.test(cmd))) {
+          blocked ||= '导言中的文件或宏包引用无法安全重建。'
+        }
+        const useStyle = !!local && kind !== 'source' && /\.(?:cls|sty)$/i.test(local)
+        if (local && useStyle && (!safe || !local.startsWith(root) ||
+            ![name, name + (kind === 'class' ? '.cls' : '.sty')].includes(local.slice(root.length)))) {
+          blocked ||= '本地类或宏包依赖额外的搜索路径或条件，重建后无法保证样式完整。'
+        }
+        if (local && !truncated && !visited.has(local) && (useStyle || !depth && kind === 'source')) {
+          scan(local, limitedTokens(files.get(local)!.text!), inBody && kind === 'source', useStyle, level + 1,
+            inLayout && kind === 'source' ? directives : undefined)
         }
       }
     }
     if (style) {
-      if (!path.startsWith(root) || !directives.length) blocked ||= '本地样式无法单独保留，请检查类文件和宏定义。'
+      if (!path.startsWith(root) || !directives.length || /\.cls$/i.test(path) && !directives.some(line => line.startsWith('\\LoadClass'))) {
+        blocked ||= '本地样式无法单独保留，请检查类文件和宏定义。'
+      }
       else styles.push({path: path.slice(root.length), text: directives.join('\n') + '\n'})
     }
   }
   scan(entry, tokens, true, false, 0)
   if (truncated) blocked = '工程较复杂，静态分析未完成，不能安全分离正文。'
+  const engine = entry === project.preferred && project.engine || detectEngine(source, dependencies, lua, xe)
+  const body: Manuscript = {kind: 'manuscript', source, tex: {entry, engine, files: project.files.filter(f => f.path !== entry)}}
   const beamer = /beamer/i.test(documentClass) || structure.some(item => item.kind === 'frame')
   const missing = dependencies.filter(d => d.status === 'missing')
   return {body, entry, engine, documentClass, beamer, dependencies, missing, structure, cover, titlePage, layout, styles,
+    filePaths: rebuiltPaths(project.files, root),
     risks: [...risks], omitted: [...omitted], skipped: project.skipped, truncated, blocked}
 }
 
@@ -449,12 +677,16 @@ export function templateResources(info: TexAnalysis) {
   return [...new Set(info.dependencies.flatMap(d => d.path && ['graphic', 'bib', 'font'].includes(d.kind) ? [d.path] : []))]
 }
 
+export function templateFilePath(info: TexAnalysis, path: string) {
+  return info.filePaths.get(path) ?? path
+}
+
 export function generateTemplate(info: TexAnalysis, options: TemplateOptions = {}) {
   const {mode = 'layout', engine = info.engine} = options
   const warnings: string[] = []
   if (mode === 'open' || mode === 'copy') {
     if (mode === 'copy') warnings.push('完整副本含旧正文、身份信息和全部已导入文件，分享前请逐一核对。')
-    if (info.skipped) warnings.push(`已跳过 ${info.skipped} 个隐藏、缓存或不支持的文件。`)
+    if (info.skipped) warnings.push(`已跳过 ${info.skipped} 个归档、隐藏项、缓存或不支持的文件。`)
     if (info.missing.length) warnings.push(`有 ${info.missing.length} 处工程依赖缺失，请检查目录和文件名。`)
     if (info.truncated) warnings.push('静态分析未完成，请手动核对依赖。')
     if (info.dependencies.some(d => d.status === 'external' || d.status === 'dynamic')) warnings.push('源码含外部或动态路径，导入时未读取这些文件。')
@@ -468,7 +700,7 @@ export function generateTemplate(info: TexAnalysis, options: TemplateOptions = {
   const selected = new Set(structured ? options.resources : [])
   const allow = new Set(templateResources(info))
   for (const file of info.body.tex!.files) if (selected.has(file.path) && allow.has(file.path)) {
-    files.push({...file, path: file.path.slice(directoryOf(info.entry).length)})
+    files.push({...file, path: templateFilePath(info, file.path)})
   }
   const chinese = /ctex/i.test(info.documentClass)
   const title = chinese ? '未命名文稿' : 'Untitled'

@@ -51,6 +51,11 @@ input:focus, textarea:focus {border-color:#469582; box-shadow:0 0 0 3px #177c631
 .brand img {width:28px;height:28px}
 .brand svg {color:#788780;margin:2px 0 0 -2px}
 .top-files {gap:1px;border-left:1px solid var(--line);padding-left:10px;height:22px}
+.open-project {display:flex;align-items:center;gap:5px;padding:6px 7px;border-radius:6px;font-size:13px;color:#3e6059;white-space:nowrap}
+.open-project:hover {background:#e8f2ee;color:var(--teal)}
+.active-entry {max-width:30vw;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.file-list button.project-nav-file {height:auto;min-height:38px;text-align:left}
+.project-nav-file small {display:block;margin-top:3px;font:11px Consolas,monospace;color:#64737c;white-space:nowrap;direction:rtl;overflow:hidden;text-overflow:ellipsis}
 .tab-list {gap:4px;overflow:auto;scrollbar-width:none;min-width:60px;flex:0 1 auto}
 .doc-tab {border-radius:7px;color:#6d7881;height:34px;gap:5px;min-width:98px; flex:0 1 auto}
 .doc-tab>button[role=tab] {min-width:0;height:100%;padding:0 6px 0 11px;gap:8px}
@@ -187,7 +192,7 @@ kbd {margin-left:auto;font:12px var(--ui);color:#7b888e}
   .inspector {position:absolute;right:0;top:0;bottom:0;z-index:4;box-shadow:-5px 0 20px #162f2b0d}
 }
 @media(max-width:940px) {
-  .top-files,.header-actions .bar-divider,.preview-label,.comments-toggle span {display:none}
+  .open-project span,.header-actions .bar-divider,.preview-label,.comments-toggle span {display:none}
   .statusbar {gap:9px;padding:0 9px}
   .doc-tab>button[role=tab] {padding-left:7px}
   .export {padding:0 9px}

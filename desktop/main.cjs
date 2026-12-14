@@ -1,9 +1,10 @@
 const path = require('node:path')
 const { createHash } = require('node:crypto')
 const { app, BrowserWindow, dialog, Menu, protocol, session } = require('electron')
-const { createDocumentIO, FORMATS, SAVE_FORMATS, messageFor } = require('./files.cjs')
+const { createDocumentIO, FORMATS, SAVE_FORMATS, messageFor, DocumentError } = require('./files.cjs')
 const { createTexPicker } = require('./tex-files.cjs')
 const { createTexEngine } = require('./tex-engine.cjs')
+const { transfers } = require('./transfer.cjs')
 const { ocr } = require('./ocr.cjs')
 const { ENTRY, resource, serve } = require('./resources.cjs')
 
@@ -32,9 +33,9 @@ function bindWindow(win) {
   const io = createDocumentIO({
     async chooseOpen() {
       const result = await dialog.showOpenDialog(win, {
-        title: '打开工程或导入文档', buttonLabel: '打开',
+        title: '打开文件或 ZIP 工程包 · 选择整个目录请用 Ctrl+Shift+O', buttonLabel: '打开',
         properties: ['openFile', 'dontAddToRecent'],
-        filters: [{ name: '支持的文档', extensions: Object.keys(FORMATS) }],
+        filters: [{ name: '文档与工程', extensions: Object.keys(FORMATS) },{name:'LaTeX 工程',extensions:['zip','tex','ltx']},{name:'所有文件',extensions:['*']}],
       })
       return result.canceled ? null : result.filePaths[0]
     },
@@ -53,12 +54,18 @@ function bindWindow(win) {
   // Scope IPC to this window and only its trusted top frame, never subframes.
   const trusted = event => event.senderFrame === contents.mainFrame && event.senderFrame?.url === ENTRY
   const engine = createTexEngine()
+  const transfer = transfers()
   let bridge, approved, asking = false
   async function tex(request) {
     if (request?.action !== 'compile') return engine.run(request)
     const declined = {ok:false,buildId:'',synctex:false,log:'未授权运行此版本的 TeX 源码。',error:'编译已取消。'}
-    if (asking || !Array.isArray(request.files) || request.files.length>512) return declined
-    const digest=createHash('sha256').update(JSON.stringify(request)).digest('hex')
+    if (asking || !Array.isArray(request.files) || request.files.length>2048) return declined
+    const hash=createHash('sha256').update(JSON.stringify([request.entry,request.engine]))
+    for (const file of request.files) {
+      hash.update(JSON.stringify([file.path,typeof file.text==='string'?'text':'binary'])).update('\0')
+      hash.update(file.text??file.base64).update('\0')
+    }
+    const digest=hash.digest('hex')
     if (approved !== digest) {
       asking=true
       try {
@@ -73,10 +80,23 @@ function bindWindow(win) {
     }
     return engine.run(request)
   }
+  async function wordPrint(data) {
+    if (asking) throw new DocumentError('请先完成上一次确认。')
+    asking=true
+    try {
+      const {response}=await dialog.showMessageBox(win,{type:'question',title:'使用本机 Microsoft Word',
+        message:'用 Word 为当前导出副本分页？',detail:'只为可信文档启用。Margin 会在临时目录中创建副本，以只读方式调用本机 Word 并关闭宏。不会修改原文件。',
+        buttons:['取消','生成排版预览'],defaultId:1,cancelId:0,noLink:true})
+      if (response!==1 || win.isDestroyed()) return null
+      return await require('./word-print.cjs').wordPrint(data)
+    } finally {asking=false}
+  }
   const methods = {...io, pickTex:createTexPicker(options => dialog.showOpenDialog(win,options)),
+    readPart:transfer.read, writePart:transfer.write, wordPrint,
     tex, ocr,
     bridge:request => (bridge ??= require('./bridge.cjs').createBridge()).run(request)}
   const release = () => {
+    transfer.clear()
     void engine.dispose().catch(() => {})
     if (bridge) void Promise.resolve(bridge.dispose()).catch(() => {})
   }
@@ -86,7 +106,8 @@ function bindWindow(win) {
     contents.ipc.handle(`margin:${method}`, async (event, request) => {
       if (!trusted(event)) return { error: '无权访问文件。' }
       try {
-        return { value: await methods[method](request) }
+        const value=await methods[method](transfer.receive(method,request))
+        return { value: method==='open'||method==='pickTex'?transfer.send(value):value }
       } catch (error) {
         if (method === 'ocr' && !error.code && /^[\u4e00-\u9fffA-Z][^/\\:]{0,150}$/.test(error.message)) return {error:error.message}
         if (method === 'bridge') return {error:'本机会话连接不可用，请检查 DSH 插件和配对状态。'}

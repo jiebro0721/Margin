@@ -1,6 +1,6 @@
 import { zipSync } from 'fflate'
 import type { ImportResult, Manuscript } from '../core/model.ts'
-import { patchWord, readWord } from './word-reader.ts'
+import { patchWord, readWord, type WordImage } from './word-reader.ts'
 
 export interface ImportResultOfBytes { data: Uint8Array; warnings: string[] }
 
@@ -11,9 +11,15 @@ export async function importDocx(data: Uint8Array): Promise<ImportResult<Manuscr
 
 export async function exportDocx(source: string, original?: Uint8Array): Promise<ImportResultOfBytes> {
   const warnings = new Set<string>()
+  let images: WordImage[] | undefined
   if (original) {
-    const word = readWord(original)
+    let word = readWord(original)
+    images = word.images
     if (!word.active) {
+      // Existing projects predate image markers and per-grid layout comments.
+      // Match their original projection before deciding to rebuild the package.
+      const markers = /% margin-(?:image|table|number|list):/
+      if (markers.test(word.source) && !markers.test(source)) word = readWord(original, true)
       if (source === word.source) return { data: new Uint8Array(original), warnings: [] }
       if (await patchWord(word, source)) return { data: zipSync(word.parts, { level: 3 }), warnings: [] }
     }
@@ -21,6 +27,6 @@ export async function exportDocx(source: string, original?: Uint8Array): Promise
     for (const message of word.warnings) warnings.add(message)
   }
   const { buildWord } = await import('./word-writer.ts')
-  const data = await buildWord(source, warnings)
+  const data = await buildWord(source, warnings, images)
   return { data, warnings: [...warnings] }
 }
