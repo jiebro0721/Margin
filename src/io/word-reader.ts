@@ -1,7 +1,8 @@
 import { escapeTex, plainTex } from '../core/tex.ts'
+import { tokenize } from '../core/tex-text.ts'
 import { readOffice, xml } from './ooxml.ts'
 
-interface TextRange { from: number; to: number; node: Element }
+interface TextRange { from: number; to: number; node: Element; display?: boolean }
 interface Line { text: string; ranges?: TextRange[] }
 
 const children = (node: Element, name: string) => [...node.children].filter(el => el.localName === name)
@@ -12,37 +13,140 @@ const enabled = (el: Element | undefined) => el && !/^(?:0|off|none|false)$/i.te
 function wrap(line: Line, before: string, after = ''): Line {
   return {
     text: before + line.text + after,
-    ranges: line.ranges?.map(({ from, to, node }) => ({ from: from + before.length, to: to + before.length, node })),
+    ranges: line.ranges?.map(r => ({...r, from: r.from + before.length, to: r.to + before.length})),
   }
 }
 
-// OMML stores the operands separately; do not concatenate a fraction into e.g. “12”.
-function mathText(el: Element, depth = 0): string {
+// Only generate control words from known symbols, never from a Word run or attribute.
+const mathSymbols: Record<string, string> = {
+  α: 'alpha', β: 'beta', γ: 'gamma', δ: 'delta', ϵ: 'epsilon', ε: 'varepsilon', ζ: 'zeta', η: 'eta',
+  θ: 'theta', ϑ: 'vartheta', ι: 'iota', κ: 'kappa', λ: 'lambda', μ: 'mu', ν: 'nu', ξ: 'xi', π: 'pi',
+  ϖ: 'varpi', ρ: 'rho', ϱ: 'varrho', σ: 'sigma', ς: 'varsigma', τ: 'tau', υ: 'upsilon', ϕ: 'phi',
+  φ: 'varphi', χ: 'chi', ψ: 'psi', ω: 'omega', Γ: 'Gamma', Δ: 'Delta', Θ: 'Theta', Λ: 'Lambda',
+  Ξ: 'Xi', Π: 'Pi', Σ: 'Sigma', Υ: 'Upsilon', Φ: 'Phi', Ψ: 'Psi', Ω: 'Omega',
+  '∞': 'infty', '∂': 'partial', '∇': 'nabla', '∑': 'sum', '∫': 'int', '∏': 'prod', '±': 'pm',
+  '×': 'times', '÷': 'div', '⋅': 'cdot', '≤': 'le', '≥': 'ge', '≠': 'ne', '≈': 'approx', '→': 'to',
+  '\\': 'backslash',
+}
+
+function mathRun(text: string) {
+  return text.replace(/./gu, c => {
+    if (mathSymbols[c]) return `\\${mathSymbols[c]} ` // Separate e.g. α and x even across two runs.
+    if (c === '−') return '-'
+    if (c === '\u2009') return '\\,'
+    if (c === '^' || c === '~') return `\\text{${escapeTex(c)}}`
+    return escapeTex(c)
+  })
+}
+
+// An unrecognised mathematical structure must not be flattened into a different equation.
+function mathText(el: Element, display: boolean, depth = 0): string {
   if (depth > 48) throw new Error('Word 公式嵌套过深。')
-  const arg = (name: string) => {
-    const node = child(el, name)
-    return node ? mathText(node, depth + 1) : ''
+  const convert = (item: Element) => mathText(item, display, depth + 1)
+  const arg = (name: string, optional = false) => {
+    const nodes = children(el, name)
+    const value = nodes.length ? convert(nodes[0]).trim() : ''
+    if (nodes.length > 1 || (!value && !optional)) throw new Error('Word 公式参数不完整。')
+    return value
   }
   switch (el.localName) {
-    case 't': return escapeTex(el.textContent ?? '')
-    case 'f': return `\\frac{${arg('num')}}{${arg('den')}}`
-    case 'rad': {
-      const degree = arg('deg')
-      return `\\sqrt${degree ? `[${degree}]` : ''}{${arg('e')}}`
+    case 'oMath': case 'e': case 'num': case 'den': case 'sub': case 'sup': case 'deg': case 'r': case 'fName': case 'lim':
+      return [...el.children].map(convert).join('')
+    case 'rPr': case 'argPr': case 'ctrlPr': return ''
+    case 't': {
+      const text = (el.textContent ?? '').replace(/[\r\n\t]/g, ' ')
+      if (enabled(child(child(el.parentElement!, 'rPr'), 'nor'))) return `\\text{${escapeTex(text)}}`
+      return mathRun(text)
     }
-    case 'sSub': return `{${arg('e')}}_{${arg('sub')}}`
-    case 'sSup': return `{${arg('e')}}^{${arg('sup')}}`
-    case 'sSubSup': return `{${arg('e')}}_{${arg('sub')}}^{${arg('sup')}}`
-    case 'd': return `(${arg('e')})`
-    default: return [...el.children].map(c => mathText(c, depth + 1)).join('')
+    case 'f': {
+      const type = attr(child(child(el, 'fPr'), 'type'))
+      if (type && type !== 'bar') throw new Error('非标准分式。')
+      return `\\frac{${arg('num')}}{${arg('den')}}`
+    }
+    case 'bar': {
+      const pos = attr(child(child(el, 'barPr'), 'pos'))
+      return `\\${pos === 'top' ? 'bar' : 'underline'}{${arg('e')}}`
+    }
+    case 'limLow': {
+      if (arg('e') !== 'lim') throw new Error('不支持的极限结构。')
+      return `\\lim_{${arg('lim')}}`
+    }
+    case 'func': {
+      const name = arg('fName').replace(/^\{(log|lim)\}_/, '$1_').replace(/^(sin|cos|tan|ln|log|lim)(?=_|$)/, '\\$1')
+      if (!/^\\(?:sin|cos|tan|ln|log|lim)(?:_|$)/.test(name)) throw new Error('不支持的函数。')
+      const operand = arg('e')
+      return name + (operand.startsWith('\\left') ? operand : `{${operand}}`)
+    }
+    case 'rad': {
+      const degree = enabled(child(child(el, 'radPr'), 'degHide')) ? '' : arg('deg', true)
+      const index = degree.includes(']') ? `{${degree}}` : degree
+      return `\\sqrt${index ? `[${index}]` : ''}{${arg('e')}}`
+    }
+    case 'sSub': case 'sSup': case 'sSubSup': {
+      const base = arg('e')
+      const sub = el.localName === 'sSup' ? '' : `_{${arg('sub')}}`
+      const sup = el.localName === 'sSub' ? '' : `^{${arg('sup')}}`
+      return (/^(?:[a-zA-Z0-9]|\\[A-Za-z]+)$/.test(base) ? base : `{${base}}`) + sub + sup
+    }
+    case 'd': {
+      const props = child(el, 'dPr')
+      const begin = child(props, 'begChr'), end = child(props, 'endChr')
+      const pair = (begin ? attr(begin) : '(') + (end ? attr(end) : ')')
+      const fences: Record<string, [string, string]> = {
+        '()': ['(', ')'], '[]': ['[', ']'], '{}': ['\\{', '\\}'], '⟨⟩': ['\\langle ', '\\rangle '], '||': ['|', '|'],
+      }
+      if (!Object.hasOwn(fences, pair)) throw new Error('不支持的括号。')
+      return `\\left${fences[pair][0]}${arg('e')}\\right${fences[pair][1]}`
+    }
+    case 'nary': {
+      const props = child(el, 'naryPr')
+      const chr = child(props, 'chr')
+      const op = chr ? attr(chr) : '∫'
+      if (op !== '∑' && op !== '∫') throw new Error('不支持的多元运算符。')
+      const sub = enabled(child(props, 'subHide')) ? '' : arg('sub', true)
+      const sup = enabled(child(props, 'supHide')) ? '' : arg('sup', true)
+      const loc = attr(child(props, 'limLoc'))
+      const below = op === '∑' && display
+      const limits = loc === 'undOvr' && !below ? '\\limits' : loc === 'subSup' && below ? '\\nolimits' : ''
+      return `\\${mathSymbols[op]}${limits}${sub ? `_{${sub}}` : ''}${sup ? `^{${sup}}` : ''}{${arg('e')}}`
+    }
+    default: throw new Error('不支持的 Word 公式结构。')
+  }
+}
+
+function formula(el: Element, warnings: Set<string>, display: boolean, preceding = '', ranges?: TextRange[]): string {
+  if (el.localName === 'oMathPara') {
+    const equations = children(el, 'oMath')
+    if (equations.length) {
+      let text = ''
+      for (const eq of equations) text += formula(eq, warnings, true, preceding + text, ranges)
+      return text
+    }
+  }
+  try {
+    if ((el.textContent?.length ?? 0) > 8192) throw new Error('Word 公式过长。')
+    const expr = mathText(el, display).trim()
+    if (!expr || expr.length > 8192) throw new Error('Word 公式为空或过长。')
+    warnings.add('Word 公式已转换为可编辑的 LaTeX，字体、间距与布局请对照原件核对。')
+    const [left, right] = display ? ['\\[', '\\]'] : preceding.endsWith('$') ? ['\\(', '\\)'] : ['$', '$']
+    const from = preceding.length + left.length
+    ranges?.push({from, to: from + expr.length, node: el, display})
+    return left + expr + right
+  } catch {
+    warnings.add('部分 Word 公式的结构暂不支持或不完整，正文中已标记并仅摘录文字，完整公式请查看原件。')
+    const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim()
+    const excerpt = text.length > 256 ? `${text.slice(0, 256)}…` : text
+    return `【Word 公式请查看原件${excerpt ? `：${escapeTex(excerpt)}` : ''}】`
   }
 }
 
 function paragraph(p: Element, warnings: Set<string>): Line {
   let text = ''
   const ranges: TextRange[] = []
-  const simple = [...p.children].every(c => c.localName === 'pPr' || (c.localName === 'r' &&
+  const simple = [...p.children].every(c => c.localName === 'pPr' || c.localName === 'oMath' || c.localName === 'oMathPara' || (c.localName === 'r' &&
     [...c.children].every(x => x.localName === 'rPr' || x.localName === 't')))
+  const mathOnly = [...p.children].every(c => c.localName === 'pPr' || c.localName === 'oMath' ||
+    (c.localName === 'r' && !c.textContent?.trim()))
   const visit = (el: Element, depth: number) => {
     if (depth > 48) throw new Error('Word 段落嵌套过深。')
     const nested = () => { for (const c of el.children) visit(c, depth + 1) }
@@ -67,10 +171,7 @@ function paragraph(p: Element, warnings: Set<string>): Line {
       case 'tab': text += '    '; return
       case 'noBreakHyphen': text += '‑'; return
       case 'oMath': case 'oMathPara': {
-        const expr = mathText(el)
-        const display = el.localName === 'oMathPara' || (el.parentElement === p && !child(p, 'r'))
-        text += display ? `\\[${expr}\\]` : `$${expr}$`
-        warnings.add('Word 公式已转换为可读的 LaTeX，复杂运算符和布局请对照原件核对。')
+        text += formula(el, warnings, mathOnly || el.localName === 'oMathPara', text, simple ? ranges : undefined)
         return
       }
       case 'drawing': case 'pict': case 'object': case 'AlternateContent':
@@ -168,6 +269,12 @@ export function readWord(data: Uint8Array) {
         lines.push({ text: '' })
         continue
       }
+      if (el.localName === 'oMath' || el.localName === 'oMathPara') {
+        endList()
+        const ranges: TextRange[] = []
+        lines.push({text: formula(el, warnings, true, '', ranges), ranges}, { text: '' })
+        continue
+      }
       if (el.localName !== 'p') continue
       let line = paragraph(el, warnings)
       if (!line.text.trim()) continue
@@ -219,10 +326,11 @@ export function readWord(data: Uint8Array) {
   return { source: all.map(l => l.text).join('\n'), lines: all, warnings: [...warnings], active, parts, doc }
 }
 
-/** Only change a single, uniquely delimited text run per changed line. Never guess at a structural edit. */
-export function patchWord(word: ReturnType<typeof readWord>, source: string): boolean {
+/** Replace at most one known text run or math object per line, preserving all other package parts. */
+export async function patchWord(word: ReturnType<typeof readWord>, source: string): Promise<boolean> {
   const lines = source.split('\n')
   if (lines.length !== word.lines.length) return false
+  const math: {node: Element; expr: string; display: boolean}[] = []
   for (const [i, line] of word.lines.entries()) {
     const edited = lines[i]
     if (edited === line.text) continue
@@ -232,11 +340,23 @@ export function patchWord(word: ReturnType<typeof readWord>, source: string): bo
     const range = line.ranges?.find(r => r.from <= start && r.to >= end)
     if (!range) return false
     const payload = edited.slice(range.from, range.to + edited.length - line.text.length)
+    if (range.display !== undefined) {
+      if (!payload.trim() || payload.length > 8192 || tokenize(payload).some(t =>
+        t.value.startsWith('%') || ['$', '$$', '\\[', '\\]', '\\(', '\\)', '\\begin', '\\end'].includes(t.value))) return false
+      math.push({node: range.node, expr: payload, display: range.display})
+      continue
+    }
     // Only decode escaped words: plainTex on the whole run would strip spaces between styled runs.
     const value = payload.includes('\\') ? payload.replace(/\S+/g, plainTex) : payload
     if (!value || escapeTex(value) !== payload || /[\x00-\x1f]/.test(value)) return false
     range.node.textContent = value
     range.node.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve')
+  }
+  if (math.length) {
+    const { buildEquations } = await import('./word-writer.ts')
+    const replacements = await buildEquations(math)
+    if (!replacements || replacements.some((el, i) => el.namespaceURI !== math[i].node.namespaceURI)) return false
+    replacements.forEach((el, i) => math[i].node.replaceWith(word.doc.importNode(el, true)))
   }
   word.parts['word/document.xml'] = new TextEncoder().encode(new XMLSerializer().serializeToString(word.doc))
   return true

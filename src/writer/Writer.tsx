@@ -1,10 +1,13 @@
 import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
-import { Bold, BookOpen, ChevronDown, CodeXml, Columns2, FileCode2, Italic, MessageSquarePlus, PanelLeft, PenLine, Sigma, Underline } from 'lucide-react'
+import { Bold, BookOpen, ChevronDown, CodeXml, Columns2, FileCode2, Italic, MessageSquarePlus, PanelLeft, Sigma, Underline } from 'lucide-react'
 import type { Project } from '../core/project.ts'
+import { tokenize } from '../core/tex-text.ts'
 import type { Mode, ViewState } from '../core/workspace.ts'
-import { Dialog, IconButton } from '../ui.tsx'
+import { IconButton } from '../ui.tsx'
 import { CodeEditor, type CodeHandle } from './CodeEditor.tsx'
-import { MathDisplay, type PaperActions } from './Editable.tsx'
+import type { PaperActions } from './Editable.tsx'
+import { FormulaDialog } from './FormulaDialog.tsx'
+import { inlineFormulas } from './formula.ts'
 import { Paper } from './Paper.tsx'
 import { Nav } from './Nav.tsx'
 import { structure, type Line } from './structure.ts'
@@ -32,6 +35,7 @@ export interface WriterHandle {
   go: (from: number, to: number) => void
   find: () => void
   format: (type: 'textbf'|'textit'|'underline') => void
+  openFormula: () => void
   target: () => {from: number; to: number}
 }
 const modes = [['paper','排版',BookOpen], ['split','并排',Columns2], ['code','源码', CodeXml]] as const
@@ -43,7 +47,7 @@ export function Writer({ref, source, project, view, update, edit, sidebar, toggl
   const {lines, outline, slides} = useMemo(() => structure(source), [source])
   const [page, setPage] = useState<'outline'|'files'|'search'>('outline')
   const [current, setCurrent] = useState(0)
-  const [formula, setFormula] = useState<{from: number; to: number; value: string; insert?: boolean}>()
+  const [formula, setFormula] = useState<{from: number; to: number; value: string; insert?: 'inline'|'paragraph'}>()
   const container = useRef<HTMLDivElement>(null), editor = useRef<CodeHandle>(null)
   const {mode} = view
   const from = Math.min(view.from, source.length), to = Math.min(view.to, source.length)
@@ -142,6 +146,48 @@ export function Writer({ref, source, project, view, update, edit, sidebar, toggl
       }
     },
   }
+  function openFormula() {
+    const line = lineAt(from) ?? (from === 0 && !to && mode !== 'code' ? lines.find(l => l.text === emptyRun) : undefined)
+    if (line?.kind === 'equation' && to <= line.end) return actions.equation(line.from, line.to)
+    if (line?.text === emptyRun) return setFormula({from: line.from, to: line.to, value: '', insert: line.kind === 'paragraph' ? 'paragraph' : 'inline'})
+    if (!line || from < line.from || to > line.to || line.kind === 'raw') return status('请先将光标放在一段可编辑的文字中。')
+    const a = from - line.from, b = to - line.from
+    for (const math of inlineFormulas(line.text)) {
+      if (a >= math.end || b <= math.start) continue
+      if (a >= math.start && b <= math.end) return actions.equation(line.from + math.from, line.from + math.to)
+      return status('选区跨过了公式边界，请单独选择公式或文字。')
+    }
+    let standalone = line.kind === 'paragraph'
+    const tokens = tokenize(line.text)
+    for (const token of tokens) {
+      if (token.value !== '{' || token.close === undefined) continue
+      const inside = (offset: number) => token.end <= offset && offset <= tokens[token.close!].start
+      if (inside(a) !== inside(b)) return status('选区跨过了格式边界，请在同一段文字内插入公式。')
+      if (inside(a)) standalone = false
+    }
+    setFormula({from, to, value: source.slice(from, to), insert: standalone ? 'paragraph' : 'inline'})
+  }
+  function applyFormula(tex: string, display: boolean) {
+    if (!formula) return
+    const {from: a, to: b, value, insert} = formula
+    setFormula(undefined)
+    if (!insert && tex === value) return
+    const content = tex.replace(/\r\n?|\n/g, newline)
+    if (!insert) {
+      const closing = source.startsWith('\\)', b) ? 2 : source[b] === '$' ? 1 : 0
+      return patch(a, b, content, '编辑公式', a + content.length + closing)
+    }
+    if (!display) {
+      // Adjacent dollar signs would turn two inline formulas into a display delimiter.
+      const adjacent = source[a - 1] === '$' || source[b] === '$'
+      return patch(a, b, adjacent ? `\\(${content}\\)` : `$${content}$`, '插入公式')
+    }
+    const line = lineAt(a)!
+    const before = a > line.from ? newline : ''
+    const after = b < line.to ? newline : newline.repeat(2) + emptyRun
+    const block = `${before}\\[${content}\\]`
+    patch(a, b, block + after, '插入公式', a + block.length + (b < line.to ? newline.length : 2 * newline.length))
+  }
   function format(cmd: 'textbf'|'textit'|'underline') {
     if (from === to) return status('请先选择要设置格式的文字。')
     if (!active || from < active.from || to > active.to || ['raw', 'equation'].includes(active.kind)) return status('请在同一个文本段落中选择。')
@@ -155,7 +201,7 @@ export function Writer({ref, source, project, view, update, edit, sidebar, toggl
     const text = kind === 'paragraph' ? active.text : `\\${kind}{${active.text}}`
     patch(active.start, active.end, text, '更改段落样式', active.start + (kind === 'paragraph' ? 0 : kind.length + 2))
   }
-  useImperativeHandle(ref, () => ({go, format, target, find: () => {if (!sidebar) toggleSidebar(); setPage('search')}}))
+  useImperativeHandle(ref, () => ({go, format, openFormula, target, find: () => {if (!sidebar) toggleSidebar(); setPage('search')}}))
   return <div className="writer">
     {sidebar && <Nav project={project} source={source} lines={lines} outline={outline} current={current} page={page} setPage={setPage}
       go={(a,b,code) => go(a,b,code,mode,page === 'search')} replace={(a,b,v) => patch(a,b,v,'替换文字')} original={original}/>}
@@ -173,12 +219,7 @@ export function Writer({ref, source, project, view, update, edit, sidebar, toggl
           <IconButton icon={Italic} label="斜体 (Ctrl+I)" onClick={() => format('textit')}/>
           <IconButton icon={Underline} label="下划线 (Ctrl+U)" onClick={() => format('underline')}/>
           <div className="bar-divider"/>
-          <IconButton icon={Sigma} label="插入公式" onClick={() => {
-            if (active?.kind === 'equation') return actions.equation(active.from, active.to)
-            const line = lineAt(from)
-            if (!line || from < line.from || to > line.to || line.kind === 'raw') return status('请先将光标放在一段可编辑的文字中。')
-            setFormula({from, to: line.text === emptyRun ? line.to : to, value: source.slice(from, to), insert: true})
-          }}/>
+          <IconButton icon={Sigma} className="insert-formula" label="插入公式" title="插入公式 (Alt+=)" aria-keyshortcuts="Alt+=" onClick={openFormula}><span>公式</span></IconButton>
           <IconButton icon={MessageSquarePlus} label="添加批注 (Ctrl+Alt+M)" onClick={onComment}/>
           <IconButton icon={FileCode2} label="定位到源码" onClick={() => active && inspect(active)}/>
         </div>
@@ -192,14 +233,6 @@ export function Writer({ref, source, project, view, update, edit, sidebar, toggl
           onPage={(p, n, i) => {setCurrent(i); onPage(p, n)}} onZoom={onZoom} threads={project.comments} onThread={onThread} selectedThread={selectedThread}/>}
       </div>
     </div>
-    {formula && <Dialog title={formula.insert ? '插入行内公式' : '编辑公式'} close={() => setFormula(undefined)}>
-      <textarea data-autofocus aria-label="公式源码" className="formula-input" rows={4} placeholder="例如：E = mc^2" value={formula.value} onChange={e => setFormula({...formula, value: e.target.value})}/>
-      <div className="formula-preview"><MathDisplay tex={formula.value}/></div>
-      <div className="dialog-actions"><button className="secondary" onClick={() => setFormula(undefined)}>取消</button>
-        <button className="primary" disabled={!formula.value.trim()} onClick={() => {
-          patch(formula.from, formula.to, formula.insert ? `$${formula.value}$` : formula.value, '编辑公式')
-          setFormula(undefined)
-        }}><PenLine size={15}/>应用</button></div>
-    </Dialog>}
+    {formula && <FormulaDialog initial={formula.value} insert={formula.insert} close={() => setFormula(undefined)} apply={applyFormula}/>}
   </div>
 }

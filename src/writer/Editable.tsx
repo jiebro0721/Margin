@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
-import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import { escapeTex } from '../core/tex.ts'
+import { tokenize } from '../core/tex-text.ts'
+import { renderFormula } from './formula.ts'
 import { emptyRun, lineBreak, normalized, runText } from './offsets.ts'
 import { Plot } from './Plot.tsx'
 import type { Line } from './structure.ts'
@@ -16,10 +17,8 @@ export interface PaperActions {
 }
 
 export function MathDisplay({tex, inline = false}: {tex: string; inline?: boolean}) {
-  try {
-    const html = katex.renderToString(tex, {displayMode: !inline, trust: false, maxExpand: 250, maxSize: 18, strict: 'ignore', output: 'htmlAndMathml'})
-    return <span dangerouslySetInnerHTML={{__html: html}} />
-  } catch {return <code className="math-error" title="快速预览无法识别这段公式">{tex}</code>}
+  const html = renderFormula(tex, inline)
+  return html ? <span dangerouslySetInnerHTML={{__html: html}} /> : <code className="math-error" title="快速预览无法识别这段公式">{tex}</code>
 }
 
 function selection(el: HTMLElement) {
@@ -94,25 +93,39 @@ function TextRun({line, from, text, actions}: {line: Line; from: number; text: s
 }
 
 function inline(line: Line, actions?: PaperActions) {
-  const children: ReactNode[] = []
   const run = (from: number, to: number) => <TextRun key={from} line={line} actions={actions} from={line.from + from} text={line.text.slice(from, to)} />
-  let pos = 0
-  const pattern = /(?<!\\)(?:\\(textbf|textit|emph|underline)\{([^{}]*)\}|\$([^$\n]+)\$|\\\((.+?)\\\))/g
-  for (const m of line.text.matchAll(pattern)) {
-    if (m.index > pos) children.push(run(pos, m.index))
-    const next = m.index + m[0].length
-    if (m[1]) {
-      const inner = run(m.index + m[1].length + 2, next - 1)
-      children.push(<span key={`format-${m.index}`} className={`tex-${m[1]}`}>{inner}</span>)
-    } else {
-      const trim = m[3] ? 1 : 2
-      children.push(<button key={`math-${m.index}`} className="inline-formula" onClick={() => actions?.equation(line.from + m.index + trim, line.from + next - trim)}>
-        <MathDisplay tex={m[3] ?? m[4]} inline /></button>)
+  // Keep the same child array when the first keystroke replaces the empty TeX run.
+  if (!/[\\$]/.test(line.text)) return [run(0, line.text.length)]
+  const tokens = tokenize(line.text)
+  function content(first: number, last: number, start: number, end: number, depth: number): ReactNode[] {
+    const children: ReactNode[] = []
+    let pos = start
+    let afterMath = false
+    for (let i = first; i < last; i++) {
+      const token = tokens[i]
+      const math = token.value === '$' || token.value === '\\('
+      const style = depth < 24 && /^\\(textbf|textit|emph|underline)$/.test(token.value) && tokens[i + 1]?.value === '{'
+      if (!math && !style) continue
+      const block = math ? token : tokens[i + 1]
+      const close = block.close
+      if (close === undefined || close >= last) continue
+      if (pos < token.start || afterMath || math) children.push(run(pos, token.start))
+      const from = block.end, to = tokens[close].start
+      if (math) {
+        children.push(<button key={`math-${from}`} className="inline-formula" title="编辑行内公式" onClick={() => actions?.equation(line.from + from, line.from + to)}>
+          <MathDisplay tex={line.text.slice(from, to)} inline /></button>)
+      } else {
+        children.push(<span key={`format-${from}`} className={`tex-${token.value.slice(1)}`}>{content(i + 2, close, from, to, depth + 1)}</span>)
+      }
+      afterMath = math
+      pos = tokens[close].end
+      i = close
     }
-    pos = next
+    // Keep the insertion point after a trailing equation, even inside styled text.
+    if (pos < end || afterMath || !children.length) children.push(run(pos, end))
+    return children
   }
-  if (pos < line.text.length || !children.length) children.push(run(pos, line.text.length))
-  return children
+  return content(0, tokens.length, 0, line.text.length, 0)
 }
 
 export function Block({line, actions}: {line: Line; actions?: PaperActions}) {

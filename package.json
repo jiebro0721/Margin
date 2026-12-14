@@ -1,6 +1,6 @@
 {
   "name": "margin-editor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A local-first writing and presentation editor for people and agents.",
   "private": true,
   "author": "Margin contributors",
@@ -37,6 +37,7 @@
     "fflate": "^0.8.2",
     "katex": "0.19.1",
     "lucide-react": "1.91.0",
+    "mathlive": "0.111.4",
     "pdfjs-dist": "6.5.438",
     "pptxgenjs": "^4.0.1",
     "react": "19.3.1",

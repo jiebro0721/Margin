@@ -3,8 +3,11 @@ import test from 'node:test'
 import { Document, Header, HeadingLevel, Packer, Paragraph, TextRun } from 'docx'
 import { strToU8, zipSync } from 'fflate'
 import { JSDOM } from 'jsdom'
+import { parseTex } from '../src/core/tex.ts'
 import { importDocx, exportDocx } from '../src/io/manuscript.ts'
 import { readOffice, xml } from '../src/io/ooxml.ts'
+import { checkFormula, inlineFormulas } from '../src/writer/formula.ts'
+import { examples, functions, structures } from '../src/writer/formula-tools.ts'
 
 const { DOMParser, XMLSerializer } = new JSDOM().window
 Object.assign(globalThis, { DOMParser, XMLSerializer })
@@ -91,6 +94,122 @@ test('structural changes force a warned rebuild, including editable lists, table
   assert.ok(content.source.includes('\\newpage'))
   assert.ok(content.source.includes('\\sqrt{n}'))
   assert.ok(content.source.includes('\\textbf{\\underline{平均值}}'))
+})
+
+const mathNS = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
+function mathFixture(body: string) {
+  return zipSync({ 'word/document.xml': strToU8(`<w:document
+    xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="${mathNS}">
+    <w:body>${body}</w:body></w:document>`) })
+}
+
+test('native Word math next to Chinese text is visually editable and round-trips as structured OMML', async () => {
+  const original = mathFixture(`
+    <w:p><w:r><w:t>测量</w:t></w:r><m:oMath><m:f>
+      <m:fPr><m:type m:val="bar"/><m:ctrlPr><w:rPr/></m:ctrlPr></m:fPr>
+      <m:num><m:r><m:rPr><m:sty m:val="i"/></m:rPr><w:rPr/><m:t>α</m:t></m:r>
+        <m:sSubSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sub><m:r><m:t>i</m:t></m:r></m:sub>
+          <m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSubSup></m:num>
+      <m:den><m:rad><m:radPr><m:degHide m:val="0"/></m:radPr><m:deg><m:r><m:t>3</m:t></m:r></m:deg>
+        <m:e><m:r><m:t>β</m:t></m:r></m:e></m:rad></m:den>
+    </m:f></m:oMath><w:r><w:t>的值。</w:t></w:r></w:p>
+    <w:p><m:oMathPara><m:oMathParaPr><m:jc m:val="center"/></m:oMathParaPr><m:oMath>
+      <m:d><m:dPr><m:begChr m:val="["/><m:endChr m:val="]"/></m:dPr>
+        <m:e><m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg><m:r><m:t>2</m:t></m:r></m:deg>
+          <m:e><m:r><m:t>π</m:t></m:r></m:e></m:rad></m:e></m:d>
+    </m:oMath></m:oMathPara></w:p>`)
+  const source = (await importDocx(original)).content.source
+  const [line, display] = parseTex(source)
+  assert.equal(line.kind, 'paragraph')
+  assert.equal(line.text, '测量$\\frac{\\alpha x_{i}^{2}}{\\sqrt[3]{\\beta}}$的值。')
+  const [inline] = inlineFormulas(line.text)
+  assert.equal(checkFormula(line.text.slice(inline.from, inline.to)), '')
+  assert.equal(display.kind, 'equation')
+  assert.equal(display.text, '\\left[\\sqrt{\\pi}\\right]')
+  assert.equal(checkFormula(display.text), '')
+  const edited = source.replace('x_{i}^{2}', 'x_{j}^{4}').replace('sqrt[3]', 'sqrt[5]').replace('\\pi', '\\gamma')
+  const result = await exportDocx(edited, original)
+  assert.deepEqual(result.warnings, [])
+  const doc = xml(readOffice(result.data)['word/document.xml'])
+  const math = (name: string) => doc.getElementsByTagNameNS(mathNS, name)
+  assert.equal(math('oMath').length, 2)
+  assert.equal(math('oMathPara')[0].getElementsByTagNameNS(mathNS, 'jc')[0].getAttributeNS(mathNS, 'val'), 'center')
+  assert.equal(math('f')[0].getElementsByTagNameNS(mathNS, 'sSubSup').length, 1)
+  assert.equal(math('sub')[0].textContent, 'j')
+  assert.equal(math('sup')[0].textContent, '4')
+  assert.equal(math('deg')[0].textContent, '5')
+  assert.equal(math('d')[0].getElementsByTagNameNS(mathNS, 'rad').length, 1)
+  assert.equal((await importDocx(result.data)).content.source, edited)
+  assert.equal((await importDocx(original)).content.source, source)
+  const mixed = await exportDocx(edited.replace('测量', '估计'), original)
+  assert.match(mixed.warnings.join(''), /重建/)
+  assert.equal(xml(readOffice(mixed.data)['word/document.xml']).getElementsByTagNameNS(mathNS, 'oMath').length, 2)
+})
+
+test('sum and integral keep separate limits and grouped operands through native Word export', async () => {
+  const expression = String.raw`\sum_{k=1}^{n}{\frac{1}{k^{2}}}+\int_{0}^{\infty}{x\,dx}`
+  const result = await exportDocx(`\\[${expression}\\]`)
+  assert.deepEqual(result.warnings, [])
+  const doc = xml(readOffice(result.data)['word/document.xml'])
+  const [sum, integral] = doc.getElementsByTagNameNS(mathNS, 'nary')
+  assert.equal(sum.getElementsByTagNameNS(mathNS, 'chr')[0].getAttributeNS(mathNS, 'val'), '∑')
+  assert.equal(sum.getElementsByTagNameNS(mathNS, 'limLoc')[0].getAttributeNS(mathNS, 'val'), 'undOvr')
+  assert.equal(sum.getElementsByTagNameNS(mathNS, 'sub')[0].textContent, 'k=1')
+  assert.equal(sum.getElementsByTagNameNS(mathNS, 'e')[0].firstElementChild?.localName, 'f')
+  assert.equal(sum.nextElementSibling?.textContent, '+')
+  assert.equal(integral.getElementsByTagNameNS(mathNS, 'sup')[0].textContent, '∞')
+  assert.equal(integral.getElementsByTagNameNS(mathNS, 'e')[0].textContent, 'x\u2009dx')
+  const [block] = parseTex((await importDocx(result.data)).content.source)
+  assert.equal(block.kind, 'equation')
+  assert.equal(block.text, expression)
+  assert.equal(checkFormula(block.text), '')
+})
+
+test('every filled structure, function and example can be exported and reopened as a native equation', async () => {
+  const presets = [...structures, ...functions, ...examples]
+  const source = presets.map(([, sample, insertion]) => `\\[${(insertion ?? sample).replace(/#[?@0]/g, 'x')}\\]`).join('\n\n')
+  const result = await exportDocx(source)
+  assert.deepEqual(result.warnings, [])
+  const doc = xml(readOffice(result.data)['word/document.xml'])
+  assert.equal(doc.getElementsByTagNameNS(mathNS, 'oMath').length, presets.length)
+  for (const tag of ['limLow', 'func', 'bar', 'd']) assert.ok(doc.getElementsByTagNameNS(mathNS, tag).length, tag)
+  const blocks = parseTex((await importDocx(result.data)).content.source)
+  assert.equal(blocks.length, presets.length)
+  for (const [i, block] of blocks.entries()) {
+    assert.equal(block.kind, 'equation', presets[i][0])
+    assert.equal(checkFormula(block.text), '', presets[i][0])
+    assert.doesNotMatch(block.text, /\u2061|placeholder/)
+  }
+})
+
+test('unknown math is marked, never executed or flattened, and unchanged OMML survives nearby text edits', async () => {
+  const original = mathFixture(String.raw`<w:p><w:r><w:t>设</w:t></w:r>
+    <m:oMath><m:r><m:t>γ</m:t></m:r></m:oMath><m:oMath><m:r><m:t>\input{a}</m:t></m:r></m:oMath>
+    <m:oMath><m:m><m:mr><m:e><m:r><m:t>1</m:t></m:r></m:e><m:e><m:r><m:t>2</m:t></m:r></m:e></m:mr></m:m></m:oMath>
+    <w:r><w:t>为矩阵。</w:t></w:r></w:p>
+    <m:oMathPara><m:oMath><m:f><m:fPr><m:type m:val="noBar"/></m:fPr>
+      <m:num><m:r><m:t>n</m:t></m:r></m:num><m:den><m:r><m:t>k</m:t></m:r></m:den>
+    </m:f></m:oMath></m:oMathPara>`)
+  const {content: {source}, warnings} = await importDocx(original)
+  assert.match(warnings.join(''), /不支持.*原件/)
+  assert.equal(source.match(/【Word 公式请查看原件/g)?.length, 2)
+  assert.doesNotMatch(source, /\\input|\\frac|\$12\$/)
+  const [line] = parseTex(source)
+  const inline = inlineFormulas(line.text)
+  assert.equal(inline.length, 2)
+  for (const {from, to} of inline) assert.equal(checkFormula(line.text.slice(from, to)), '')
+  const copy = await exportDocx(source, original)
+  assert.deepEqual(copy.data, original)
+  assert.notEqual(copy.data.buffer, original.buffer)
+  const updated = source.replace('为矩阵。', '为方阵。')
+  const patched = await exportDocx(updated, original)
+  assert.deepEqual(patched.warnings, [])
+  const doc = xml(readOffice(patched.data)['word/document.xml'])
+  assert.equal(doc.getElementsByTagNameNS(mathNS, 'm').length, 1)
+  assert.equal((await importDocx(patched.data)).content.source, updated)
+  const binomial = await exportDocx('\\[\\binom{n}{k}\\]')
+  assert.match(binomial.warnings.join(''), /公式.*文本保留/)
+  assert.match(xml(readOffice(binomial.data)['word/document.xml']).documentElement.textContent!, /\\binom\{n\}\{k\}/)
 })
 
 test('localized paragraph styles inherit numbering and heading levels from styles.xml', async () => {

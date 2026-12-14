@@ -155,8 +155,13 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
     function onKey(e: KeyboardEvent) {
       if (e.isComposing || e.defaultPrevented || document.querySelector('dialog[open]') || busy) return
       if (e.key === 'Escape' && menu) {showMenu(false); return}
-      if (!(e.ctrlKey || e.metaKey)) return
       const textBox = (e.target as Element)?.closest?.('input,textarea,select')
+      if (e.altKey && !(e.ctrlKey || e.metaKey || e.shiftKey) && e.code === 'Equal' && !textBox && !deck && writer.current) {
+        e.preventDefault()
+        writer.current.openFormula()
+        return
+      }
+      if (!(e.ctrlKey || e.metaKey)) return
       const key = e.key.toLowerCase()
       if (textBox && !['s','o','n'].includes(key)) return
       if (e.altKey && key !== 'm') return

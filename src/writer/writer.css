@@ -41,11 +41,14 @@
 .format-select svg {position:absolute;right:5px;color:#6b7981;pointer-events:none}
 .type-tools {display:flex;gap:2px;align-items:center}
 .type-tools .lucide-bold {stroke-width:2.6}
+.type-tools .insert-formula {display:flex;justify-content:center;gap:4px;width:64px;font-weight:500}
 .mode-switch {display:flex;gap:1px;align-items:center;margin-left:auto;flex-shrink:0;background:#f1f4f5;padding:3px;border-radius:7px}
 .mode-switch button {display:flex;align-items:center;justify-content:center;gap:6px;height:26px;padding:0 12px;color:#64727b;border-radius:5px;font-size:12px;font-weight:500}
 .mode-switch button:hover {color:#1d4139}
 .mode-switch button[aria-pressed=true] {color:var(--teal);background:white;box-shadow:0 1px 3px #1d282512,0 0 0 1px #1b382c08;font-weight:600}
 @container editor (width < 690px) {
+  .type-tools .insert-formula {width:31px}
+  .insert-formula span {display:none}
   .format-bar {padding:0 10px;gap:1px}
   .mode-switch button {padding:0 7px}
   .type-tools {gap:0}
@@ -75,8 +78,6 @@
 .source-editor .cm-editor.cm-focused .cm-selectionBackground,.source-editor .cm-selectionBackground {background:#cfece3}
 .source-editor .cm-search {font-family:var(--ui)}
 .source-editor .cm-search input {width:auto}
-.formula-input {font:14px/1.6 Consolas,monospace}
-.formula-preview {margin-top:10px;background:#f5f8f8;padding:16px;overflow:auto;border-radius:7px}
 
 /* The measured paper uses a fixed 96 dpi coordinate system at every zoom. */
 .paper-viewport {background:var(--desk);overflow:auto;min-width:0;flex:1;scrollbar-gutter:stable;overscroll-behavior:contain}
@@ -87,6 +88,7 @@
 .tex-block {position:relative;scroll-margin:45px 0;cursor:text;white-space:pre-wrap}
 .paper-run {outline:none;user-select:text;caret-color:var(--teal);cursor:text;min-width:1px}
 .paper-run:empty::after {content:'\200b'}
+.paper-run:empty:is(:has(+.inline-formula),.inline-formula + .paper-run) {display:inline-block;min-width:.34em}
 .kind-paragraph>.paper-run:only-child:empty {display:inline-block;min-width:100%;min-height:1.9em}
 .paper-content:not(:has(.kind-paragraph ~ .kind-paragraph))>.kind-paragraph>.paper-run:only-child:empty:not(:focus)::after {content:'点击开始写作…';color:#88959c}
 .paper-run:focus {background:#1f765303;box-shadow:0 1px #37937b46}

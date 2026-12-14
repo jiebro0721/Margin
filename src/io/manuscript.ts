@@ -15,9 +15,9 @@ export async function exportDocx(source: string, original?: Uint8Array): Promise
     const word = readWord(original)
     if (!word.active) {
       if (source === word.source) return { data: new Uint8Array(original), warnings: [] }
-      if (patchWord(word, source)) return { data: zipSync(word.parts, { level: 3 }), warnings: [] }
+      if (await patchWord(word, source)) return { data: zipSync(word.parts, { level: 3 }), warnings: [] }
     }
-    warnings.add('无法仅回填原件文字，已按当前正文重建 Word。原有版式、图片、批注、修订、页眉页脚等可能丢失；原件未改动。')
+    warnings.add('无法局部回填文字或公式，已按当前正文重建 Word。原有版式、图片、批注、修订、页眉页脚等可能丢失。原件未改动。')
     for (const message of word.warnings) warnings.add(message)
   }
   const { buildWord } = await import('./word-writer.ts')

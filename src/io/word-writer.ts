@@ -1,24 +1,93 @@
 import {
-  AlignmentType, Document, HeadingLevel, LevelFormat, Math as WordMath, MathFraction, MathRadical,
-  MathRun, MathSubScript, MathSubSuperScript, MathSuperScript, Packer, PageBreak, Paragraph, Table,
+  AlignmentType, BuilderElement, createMathBase, Document, HeadingLevel, LevelFormat, Math as WordMath, MathAngledBrackets, MathCurlyBrackets,
+  MathFraction, MathFunction, MathIntegral, MathLimitLower, MathRadical, MathRoundBrackets, MathRun, MathSquareBrackets,
+  MathSubScript, MathSubSuperScript, MathSum, MathSuperScript, Packer, PageBreak, Paragraph, Table,
   TableCell, TableRow, TextRun, WidthType, type IRunPropertiesOptions, type MathComponent, type ParagraphChild,
 } from 'docx'
 import { renderToString } from 'katex'
 import { parseTex, plainTex } from '../core/tex.ts'
 import { afterOptions, tokenize } from '../core/tex-text.ts'
+import { readOffice, xml } from './ooxml.ts'
+
+const brackets = new Map([['()', MathRoundBrackets], ['[]', MathSquareBrackets],
+  ['{}', MathCurlyBrackets], ['⟨⟩', MathAngledBrackets]])
+const mathProperty = (name: string, value: string) => new BuilderElement({name: `m:${name}`, attributes: {val: {key: 'm:val', value}}})
+
+// KaTeX places the operand next to a large operator, not inside the script node. Consume only
+// the next atom (a group for imported OMML), leaving subsequent relations and terms intact.
+function row(nodes: Element[], depth: number): MathComponent[] {
+  const output: MathComponent[] = []
+  for (let i = 0; i < nodes.length; i++) {
+    const item = nodes[i]
+    const kind = item.localName
+    const scripted = /^(msub|msup|msubsup|munder|mover|munderover)$/.test(kind)
+    const base = scripted ? item.children[0] : item
+    const op = base?.localName === 'mo' ? base.textContent : ''
+    const next = nodes[i + 1]
+    // U+2061 is MathML's invisible function application marker. A subscripted
+    // function groups it with the name, while a plain function leaves it adjacent.
+    const plain = kind === 'mi' && next?.textContent === '\u2061'
+    const fn = plain ? item.textContent : scripted && base?.localName === 'mrow' && base.children[1]?.textContent === '\u2061'
+      ? base.children[0].textContent : undefined
+    const operand = nodes[i + (plain ? 2 : 1)]
+    if (fn && /^(sin|cos|tan|ln|log|lim)$/.test(fn) && operand && operand.localName !== 'mo' && (plain || kind === 'msub' || kind === 'munder')) {
+      const run = new MathRun({text: fn, style: 'plain'})
+      const name = plain ? run : kind === 'munder'
+        ? new MathLimitLower({children: [run], limit: components(item.children[1], depth + 1)})
+        : new MathSubScript({children: [run], subScript: components(item.children[1], depth + 1)})
+      output.push(new MathFunction({name: [name], children: components(operand, depth + 1)}))
+      i += plain ? 2 : 1
+    } else if ((op === '∑' || op === '∫') && next && !['mo', 'mspace'].includes(next.localName)) {
+      const lower = ['msub', 'msubsup', 'munder', 'munderover'].includes(kind)
+      const upper = ['msup', 'msubsup', 'mover', 'munderover'].includes(kind)
+      const Operator = op === '∑' ? MathSum : MathIntegral
+      output.push(new Operator({
+        children: components(next, depth + 1),
+        subScript: lower ? components(item.children[1], depth + 1) : undefined,
+        superScript: upper ? components(item.children[lower ? 2 : 1], depth + 1) : undefined,
+        limits: !scripted ? undefined : kind.startsWith('ms') ? 'side' : 'aboveBelow',
+      }))
+      i++
+    } else output.push(...components(item, depth + 1))
+  }
+  return output
+}
 
 // KaTeX's public MathML representation keeps grouping and operator precedence intact.
 function components(node: Element, depth = 0): MathComponent[] {
   if (!node || depth > 48) throw new Error('Invalid formula')
   const part = (index: number) => components(node.children[index], depth + 1)
-  const all = () => [...node.children].flatMap(c => components(c, depth + 1))
   switch (node.localName) {
     case 'semantics': return part(0) // Ignore the secondary annotation containing the TeX source.
-    case 'math': case 'mrow': case 'mstyle': return all()
-    case 'mi': case 'mn': case 'mo': case 'mtext': return [new MathRun(node.textContent ?? '')]
+    case 'math': case 'mrow': case 'mstyle': {
+      const nodes = [...node.children]
+      const first = nodes[0], last = nodes.at(-1)
+      if (first?.getAttribute('fence') === 'true' && last?.getAttribute('fence') === 'true') {
+        const pair = `${first.textContent}${last.textContent}`
+        if (pair === '∣∣' || pair === '||') return [new BuilderElement({name:'m:d', children: [
+          new BuilderElement({name:'m:dPr', children: [mathProperty('begChr', '|'), mathProperty('endChr', '|')]}),
+          createMathBase({children: row(nodes.slice(1, -1), depth)}),
+        ]})]
+        const Brackets = brackets.get(pair)
+        if (Brackets) return [new Brackets({ children: row(nodes.slice(1, -1), depth) })]
+      }
+      return row(nodes, depth)
+    }
+    case 'mi': case 'mn': case 'mo': return [new MathRun(node.textContent ?? '')]
+    case 'mtext': {
+      const text = node.textContent ?? ''
+      return [new MathRun({ text, normalText: !!text.trim() })]
+    }
     case 'mspace': return [new MathRun(' ')]
-    case 'mfrac': return [new MathFraction({ numerator: part(0), denominator: part(1) })]
-    case 'msqrt': return [new MathRadical({ children: all() })]
+    case 'mover':
+      if (node.getAttribute('accent') !== 'true' || node.children[1]?.textContent !== 'ˉ') throw new Error('Unsupported accent')
+      return [new BuilderElement({name: 'm:bar', children: [
+        new BuilderElement({name: 'm:barPr', children: [mathProperty('pos', 'top')]}), createMathBase({children: part(0)}),
+      ]})]
+    case 'mfrac':
+      if (node.hasAttribute('linethickness')) throw new Error('Unsupported fraction layout')
+      return [new MathFraction({ numerator: part(0), denominator: part(1) })]
+    case 'msqrt': return [new MathRadical({ children: row([...node.children], depth) })]
     case 'mroot': return [new MathRadical({ children: part(0), degree: part(1) })]
     case 'msup': return [new MathSuperScript({ children: part(0), superScript: part(1) })]
     case 'msub': return [new MathSubScript({ children: part(0), subScript: part(1) })]
@@ -27,16 +96,29 @@ function components(node: Element, depth = 0): MathComponent[] {
   }
 }
 
-function equation(expr: string, warnings: Set<string>): ParagraphChild {
+function equation(expr: string, warnings: Set<string>, displayMode = false): ParagraphChild {
   try {
     if (expr.length > 8192) throw new Error('Formula too large')
-    const markup = renderToString(expr, { output: 'mathml', trust: false, maxExpand: 200, throwOnError: true })
+    const markup = renderToString(expr, { output: 'mathml', displayMode, trust: false, maxExpand: 200,
+      maxSize: 18, strict: 'ignore', throwOnError: true })
     const math = new DOMParser().parseFromString(markup, 'application/xml').getElementsByTagNameNS('*', 'math')[0]
     return new WordMath({ children: components(math) })
   } catch {
     warnings.add('部分复杂或不完整的公式未能转为 Word 公式，已按 LaTeX 文本保留。')
     return new TextRun({ text: expr, font: 'Cambria Math' })
   }
+}
+
+// Generate native OMML in a single batch with the same converter as a full Word export.
+// If any conversion would produce plain text, let the caller show the rebuild warning.
+export async function buildEquations(edits: {expr: string; display: boolean}[]) {
+  const warnings = new Set<string>()
+  const children = edits.map(({expr, display}) => new Paragraph({children: [equation(expr, warnings, display)]}))
+  if (warnings.size) return
+  const bytes = await Packer.toArrayBuffer(new Document({sections: [{children}]}))
+  const doc = xml(readOffice(new Uint8Array(bytes))['word/document.xml'])
+  const equations = [...doc.getElementsByTagNameNS('*', 'oMath')]
+  if (equations.length === edits.length) return equations
 }
 
 const styles = new Map<string, IRunPropertiesOptions>([
@@ -139,7 +221,7 @@ export async function buildWord(source: string, warnings: Set<string>) {
       alignment: ['title', 'author', 'date', 'equation'].includes(kind) ? AlignmentType.CENTER : undefined,
       bullet: kind === 'item' && !ordered ? { level: 0 } : undefined,
       numbering: kind === 'item' && ordered ? { reference: 'ordered', level: 0, instance } : undefined,
-      children: kind === 'equation' ? [equation(text, warnings)] : runs(text, warnings),
+      children: kind === 'equation' ? [equation(text, warnings, true)] : runs(text, warnings),
     }))
   }
   const doc = new Document({
