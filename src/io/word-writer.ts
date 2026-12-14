@@ -1,17 +1,50 @@
 import {
-  AlignmentType, BuilderElement, createMathBase, Document, HeadingLevel, LevelFormat, Math as WordMath, MathAngledBrackets, MathCurlyBrackets,
+  AlignmentType, Bookmark, BuilderElement, createMathBase, Document, HeadingLevel, LevelFormat, Math as WordMath, MathAngledBrackets, MathCurlyBrackets,
   MathFraction, MathFunction, MathIntegral, MathLimitLower, MathRadical, MathRoundBrackets, MathRun, MathSquareBrackets,
-  MathSubScript, MathSubSuperScript, MathSum, MathSuperScript, Packer, PageBreak, Paragraph, Table,
+  MathSubScript, MathSubSuperScript, MathSum, MathSuperScript, Packer, PageBreak, Paragraph, SectionProperties, SimpleField, Tab, TabStopType, Table,
   TableCell, TableRow, TextRun, WidthType, type IRunPropertiesOptions, type MathComponent, type ParagraphChild,
 } from 'docx'
 import { renderToString } from 'katex'
+import { displayEquation, equationIndex, type EquationEntry } from '../core/equations.ts'
 import { parseTex, plainTex } from '../core/tex.ts'
-import { afterOptions, tokenize } from '../core/tex-text.ts'
+import { afterOptions, bracedArgument, tokenize } from '../core/tex-text.ts'
 import { readOffice, xml } from './ooxml.ts'
 
 const brackets = new Map([['()', MathRoundBrackets], ['[]', MathSquareBrackets],
   ['{}', MathCurlyBrackets], ['⟨⟩', MathAngledBrackets]])
 const mathProperty = (name: string, value: string) => new BuilderElement({name: `m:${name}`, attributes: {val: {key: 'm:val', value}}})
+
+function matrix(node: Element, depth: number) {
+  const rows = [...node.children]
+  const width = rows[0]?.children.length
+  if (!width || width > 64 || width * rows.length > 1024 || node.hasAttribute('columnlines') || node.hasAttribute('rowlines') ||
+      rows.some(r => r.localName !== 'mtr' || r.children.length !== width || [...r.children].some(c => c.localName !== 'mtd'))) {
+    throw new Error('Unsupported matrix layout')
+  }
+  const align = node.getAttribute('columnalign')?.split(/\s+/) ?? Array<string>(width).fill('center')
+  if (align.length !== width || align.some(v => !['left', 'center', 'right'].includes(v))) throw new Error('Unsupported matrix alignment')
+  const columns: BuilderElement[] = []
+  for (let start = 0; start < width;) {
+    let end = start + 1
+    while (end < width && align[start] === align[end]) end++
+    columns.push(new BuilderElement({name: 'm:mc', children: [new BuilderElement({name: 'm:mcPr', children: [
+      mathProperty('count', String(end - start)), mathProperty('mcJc', align[start]),
+    ]})]}))
+    start = end
+  }
+  return new BuilderElement({name: 'm:m', children: [
+    new BuilderElement({name: 'm:mPr', children: [mathProperty('plcHide', '1'), new BuilderElement({name: 'm:mcs', children: columns})]}),
+    ...rows.map(r => new BuilderElement({name: 'm:mr', children: [...r.children].map(c =>
+      createMathBase({children: row([...c.children], depth + 1)}))})),
+  ]})
+}
+
+function delimiter(left: string, right: string, content: MathComponent[]) {
+  return new BuilderElement({name: 'm:d', children: [
+    new BuilderElement({name: 'm:dPr', children: [mathProperty('begChr', left), mathProperty('endChr', right)]}),
+    createMathBase({children: content}),
+  ]})
+}
 
 // KaTeX places the operand next to a large operator, not inside the script node. Consume only
 // the next atom (a group for imported OMML), leaving subsequent relations and terms intact.
@@ -59,15 +92,17 @@ function components(node: Element, depth = 0): MathComponent[] {
   const part = (index: number) => components(node.children[index], depth + 1)
   switch (node.localName) {
     case 'semantics': return part(0) // Ignore the secondary annotation containing the TeX source.
+    case 'mtable': return [matrix(node, depth)]
     case 'math': case 'mrow': case 'mstyle': {
       const nodes = [...node.children]
       const first = nodes[0], last = nodes.at(-1)
+      if (nodes.length === 2 && first.getAttribute('fence') === 'true' && first.textContent === '{' && last?.localName === 'mtable') {
+        return [delimiter('{', '', part(1))]
+      }
       if (first?.getAttribute('fence') === 'true' && last?.getAttribute('fence') === 'true') {
         const pair = `${first.textContent}${last.textContent}`
-        if (pair === '∣∣' || pair === '||') return [new BuilderElement({name:'m:d', children: [
-          new BuilderElement({name:'m:dPr', children: [mathProperty('begChr', '|'), mathProperty('endChr', '|')]}),
-          createMathBase({children: row(nodes.slice(1, -1), depth)}),
-        ]})]
+        if (pair === '∣∣' || pair === '||') return [delimiter('|', '|', row(nodes.slice(1, -1), depth))]
+        if (pair === '∥∥' || pair === '‖‖') return [delimiter('‖', '‖', row(nodes.slice(1, -1), depth))]
         const Brackets = brackets.get(pair)
         if (Brackets) return [new Brackets({ children: row(nodes.slice(1, -1), depth) })]
       }
@@ -99,7 +134,7 @@ function components(node: Element, depth = 0): MathComponent[] {
 function equation(expr: string, warnings: Set<string>, displayMode = false): ParagraphChild {
   try {
     if (expr.length > 8192) throw new Error('Formula too large')
-    const markup = renderToString(expr, { output: 'mathml', displayMode, trust: false, maxExpand: 200,
+    const markup = renderToString(displayMode ? displayEquation(expr) : expr, { output: 'mathml', displayMode, trust: false, maxExpand: 200,
       maxSize: 18, strict: 'ignore', throwOnError: true })
     const math = new DOMParser().parseFromString(markup, 'application/xml').getElementsByTagNameNS('*', 'math')[0]
     return new WordMath({ children: components(math) })
@@ -126,7 +161,36 @@ const styles = new Map<string, IRunPropertiesOptions>([
   ['\\underline', { underline: {} }], ['\\texttt', { font: 'Consolas' }], ['\\sout', { strike: true }],
 ])
 
-function runs(text: string, warnings: Set<string>) {
+type References = Map<string, { bookmark: string; value: string }>
+type WordEquation = {entry: EquationEntry; bookmark: string}
+const textWidth = new SectionProperties().AvailableTextWidth
+
+// Keep the parentheses outside the bookmark. A single REF target then works for
+// both \ref (bare number) and \eqref (parenthesised even for a starred tag).
+function equationParagraph(math: ParagraphChild, item?: WordEquation) {
+  if (!item?.entry.number) {
+    const content = item?.entry.label ? new Bookmark({id: item.bookmark, children: [math]}) : math
+    return new Paragraph({alignment: AlignmentType.CENTER, children: [content]})
+  }
+  const {entry, bookmark} = item
+  const tab = () => new TextRun({children: [new Tab()]})
+  const number: ParagraphChild[] = []
+  if (entry.mode === 'auto') {
+    const value = entry.number.slice(1, -1)
+    const prefix = value.slice(0, value.lastIndexOf('.') + 1)
+    const counter = value.slice(prefix.length)
+    if (prefix) number.push(new TextRun(prefix))
+    const reset = prefix && counter === '1' ? ' \\r 1' : ''
+    number.push(new SimpleField(`SEQ Equation${reset} \\* ARABIC`, counter))
+  } else number.push(new TextRun(entry.tag))
+  const target = new Bookmark({id: bookmark, children: number})
+  return new Paragraph({
+    tabStops: [{type: TabStopType.CENTER, position: Math.round(textWidth / 2)}, {type: TabStopType.RIGHT, position: textWidth}],
+    children: [tab(), math, tab(), ...(entry.star ? [target] : [new TextRun('('), target, new TextRun(')')])],
+  })
+}
+
+function runs(text: string, warnings: Set<string>, refs: References) {
   const tokens = tokenize(text)
   const output: ParagraphChild[] = []
   function visit(first: number, last: number, style: IRunPropertiesOptions, depth: number) {
@@ -149,6 +213,22 @@ function runs(text: string, warnings: Set<string>) {
         flush(start)
         visit(arg + 1, stop, { ...style, ...format }, depth + 1)
         i = stop
+      } else if (value === '\\ref' || value === '\\eqref') {
+        const arg = bracedArgument(tokens, i, true)
+        if (!arg || arg.close >= last) continue
+        const target = refs.get(text.slice(arg.from, arg.to).trim())
+        flush(start)
+        if (target) {
+          if (value === '\\eqref') output.push(new TextRun({...style, text: '('}))
+          const field = new SimpleField(`REF ${target.bookmark}${arg.star ? '' : ' \\h'}`)
+          field.addChildElement(new TextRun({...style, text: target.value}))
+          output.push(field)
+          if (value === '\\eqref') output.push(new TextRun({...style, text: ')'}))
+        } else {
+          warnings.add('部分引用未能对应到有编号的公式，已按 LaTeX 文本保留。')
+          output.push(new TextRun({...style, text: text.slice(start, tokens[arg.close].end)}))
+        }
+        i = arg.close
       } else if (['$', '$$', '\\(', '\\['].includes(value) && close !== undefined && close < last) {
         flush(start)
         output.push(equation(text.slice(end, tokens[close].start), warnings))
@@ -165,7 +245,7 @@ function runs(text: string, warnings: Set<string>) {
   return output
 }
 
-function simpleTable(text: string, warnings: Set<string>) {
+function simpleTable(text: string, warnings: Set<string>, refs: References) {
   const match = /^\\begin\{tabular\}\s*\{[lcr|\s]+\}([\s\S]*?)\\end\{tabular\}$/.exec(text.trim())
   if (!match || /\\(?:multicolumn|multirow|begin|end)\b/.test(match[1])) return
   const rows: string[][] = []
@@ -182,7 +262,7 @@ function simpleTable(text: string, warnings: Set<string>) {
   return new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
     rows: rows.map(row => new TableRow({ children: row.map(value => new TableCell({
-      children: [new Paragraph({ children: runs(value, warnings) })],
+      children: [new Paragraph({ children: runs(value, warnings, refs) })],
     })) })),
   })
 }
@@ -191,12 +271,37 @@ const heading = new Map([
   ['title', HeadingLevel.TITLE], ['section', HeadingLevel.HEADING_1],
   ['subsection', HeadingLevel.HEADING_2], ['subsubsection', HeadingLevel.HEADING_3],
 ])
+// These headings all look like Heading 1, but they affect equation counters
+// differently. A paragraph style follows the heading when it is moved in Word.
+const scopeStyles = new Map([['chapter', 'MarginChapter'], ['chapter*', 'MarginChapterStar'], ['section*', 'MarginSectionStar']])
 
 export async function buildWord(source: string, warnings: Set<string>) {
   if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(source)) throw new Error('文稿含有 Word 不支持的控制字符，请清理后再导出。')
   const children: (Paragraph | Table)[] = []
+  const blocks = parseTex(source)
+  const index = equationIndex(source, blocks)
+  const equations = new Map<number, WordEquation>()
+  const displays = new Set(blocks.filter(b => b.kind === 'equation' && b.text.trim()).map(b => b.start))
+  const refs: References = new Map()
+  const customProperties: {name: string; value: string}[] = []
+  const scoped = index.scope !== 'continuous' && index.entries.length > 0
+  if (scoped) {
+    const chapterSection = index.scope === 'section' && index.entries.some(e => /^\(\d+\.\d+\./.test(e.autoNumber))
+    customProperties.push({name: 'MarginEqScope', value: chapterSection ? 'chapter-section' : index.scope})
+  }
+  // Field instructions contain only generated Word identifiers. The original
+  // TeX label (which may contain ':' or '-') travels as an inert document property.
+  for (const entry of index.entries) {
+    if (!displays.has(entry.start)) continue
+    const bookmark = `Margin${entry.label ? 'Eq' : 'Num'}${equations.size + 1}`
+    equations.set(entry.start, {entry, bookmark})
+    if (!entry.label) continue
+    customProperties.push({name: bookmark, value: entry.label})
+    const value = index.refs.get(entry.label)
+    if (value && value !== '??') refs.set(entry.label, {bookmark, value})
+  }
   let last = 0, ordered = false, instance = 0
-  for (const block of parseTex(source)) {
+  for (const block of blocks) {
     const { kind, text } = block
     for (const token of tokenize(source.slice(last, block.start))) {
       if (token.value === '\\begin' && (token.env === 'enumerate' || token.env === 'itemize')) {
@@ -209,23 +314,32 @@ export async function buildWord(source: string, warnings: Set<string>) {
     }
     last = block.end
     if (!text.trim()) continue
+    if (kind === 'equation') {
+      children.push(equationParagraph(equation(text, warnings, true), equations.get(block.start)))
+      continue
+    }
     if (kind === 'raw') {
-      const table = simpleTable(text, warnings)
+      const table = simpleTable(text, warnings, refs)
       if (table) { children.push(table); continue }
       warnings.add('暂不支持的 LaTeX 命令或环境已按源码保留，未执行宏或访问链接。')
       children.push(new Paragraph({ children: [new TextRun({ text, font: 'Consolas' })] }))
       continue
     }
+    const command = scoped && kind === 'section' ? /^\\(chapter|section)\s*(\*)?/.exec(source.slice(block.start, block.from)) : undefined
+    const style = command ? scopeStyles.get(command[1] + (command[2] ?? '')) : undefined
     children.push(new Paragraph({
-      heading: heading.get(kind),
-      alignment: ['title', 'author', 'date', 'equation'].includes(kind) ? AlignmentType.CENTER : undefined,
+      style,
+      heading: style ? undefined : heading.get(kind),
+      alignment: ['title', 'author', 'date'].includes(kind) ? AlignmentType.CENTER : undefined,
       bullet: kind === 'item' && !ordered ? { level: 0 } : undefined,
       numbering: kind === 'item' && ordered ? { reference: 'ordered', level: 0, instance } : undefined,
-      children: kind === 'equation' ? [equation(text, warnings, true)] : runs(text, warnings),
+      children: runs(text, warnings, refs),
     }))
   }
   const doc = new Document({
     creator: 'Margin',
+    customProperties,
+    styles: scoped ? {paragraphStyles: [...scopeStyles.values()].map(id => ({id, name: id, basedOn: HeadingLevel.HEADING_1, next: 'Normal'}))} : undefined,
     numbering: { config: [{ reference: 'ordered', levels: [{
       level: 0, format: LevelFormat.DECIMAL, text: '%1.', alignment: AlignmentType.START,
     }] }] },

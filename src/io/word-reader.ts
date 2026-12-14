@@ -1,5 +1,5 @@
 import { escapeTex, plainTex } from '../core/tex.ts'
-import { tokenize } from '../core/tex-text.ts'
+import { safeMathEnv, tokenize } from '../core/tex-text.ts'
 import { readOffice, xml } from './ooxml.ts'
 
 interface TextRange { from: number; to: number; node: Element; display?: boolean }
@@ -37,6 +37,39 @@ function mathRun(text: string) {
     if (c === '^' || c === '~') return `\\text{${escapeTex(c)}}`
     return escapeTex(c)
   })
+}
+
+const matrixFences = new Map([
+  ['()', 'pmatrix'], ['[]', 'bmatrix'], ['{}', 'Bmatrix'], ['||', 'vmatrix'], ['∣∣', 'vmatrix'],
+  ['‖‖', 'Vmatrix'], ['∥∥', 'Vmatrix'], ['{', 'cases'],
+])
+
+function matrixText(el: Element, convert: (cell: Element) => string, env = 'matrix') {
+  const rows = children(el, 'mr'), width = rows[0]?.children.length
+  const props = child(el, 'mPr')
+  if (!width || width > 64 || width * rows.length > 1024 || (!props && rows.length < 2) ||
+      el.children.length !== rows.length + Number(!!props) ||
+      rows.some(r => r.children.length !== width || children(r, 'e').length !== width)) {
+    throw new Error('Word 矩阵行列不完整。')
+  }
+  let alignment = ''
+  const columns = child(props, 'mcs')
+  if (columns) {
+    for (const column of columns.children) {
+      const spec = child(column, 'mcPr')
+      const count = Number(attr(child(spec, 'count')) || '1')
+      const align = attr(child(spec, 'mcJc')) || 'center'
+      if (column.localName !== 'mc' || !Number.isInteger(count) || count < 1 || alignment.length + count > width ||
+          !['left', 'center', 'right'].includes(align)) throw new Error('Word 矩阵列定义无效。')
+      alignment += align[0].repeat(count)
+    }
+    if (alignment.length !== width) throw new Error('Word 矩阵列数不符。')
+  }
+  if (env === 'cases' && width > 2) throw new Error('不支持的分段函数。')
+  if (env === 'matrix' && /^(rl)+$/.test(alignment)) env = 'aligned'
+  else if (env === 'matrix' && /[lr]/.test(alignment)) env = 'array'
+  const data = rows.map(row => [...row.children].map(cell => convert(cell).trim() || '{}').join(' & ')).join(' \\\\ ')
+  return `\\begin{${env}}${env === 'array' ? `{${alignment}}` : ''}${data}\\end{${env}}`
 }
 
 // An unrecognised mathematical structure must not be flattened into a different equation.
@@ -88,12 +121,18 @@ function mathText(el: Element, display: boolean, depth = 0): string {
       const sup = el.localName === 'sSub' ? '' : `^{${arg('sup')}}`
       return (/^(?:[a-zA-Z0-9]|\\[A-Za-z]+)$/.test(base) ? base : `{${base}}`) + sub + sup
     }
+    case 'm': return matrixText(el, convert)
     case 'd': {
       const props = child(el, 'dPr')
       const begin = child(props, 'begChr'), end = child(props, 'endChr')
       const pair = (begin ? attr(begin) : '(') + (end ? attr(end) : ')')
+      const env = matrixFences.get(pair)
+      const args = children(el, 'e')
+      const body = args.length === 1 && [...args[0].children].filter(c => c.localName !== 'argPr')
+      if (env && body && body.length === 1 && body[0].localName === 'm') return matrixText(body[0], convert, env)
       const fences: Record<string, [string, string]> = {
         '()': ['(', ')'], '[]': ['[', ']'], '{}': ['\\{', '\\}'], '⟨⟩': ['\\langle ', '\\rangle '], '||': ['|', '|'],
+        '‖‖': ['\\|', '\\|'], '∥∥': ['\\|', '\\|'],
       }
       if (!Object.hasOwn(fences, pair)) throw new Error('不支持的括号。')
       return `\\left${fences[pair][0]}${arg('e')}\\right${fences[pair][1]}`
@@ -140,13 +179,174 @@ function formula(el: Element, warnings: Set<string>, display: boolean, preceding
   }
 }
 
-function paragraph(p: Element, warnings: Set<string>): Line {
+function runStyles(props?: Element) {
+  return [['b', 'textbf'], ['i', 'textit'], ['u', 'underline']]
+    .filter(([prop]) => enabled(child(props, prop))).map(([, style]) => `\\${style}{`)
+}
+
+function runText(el?: Element) {
+  if (el?.localName !== 'r' || enabled(child(child(el, 'rPr'), 'vanish'))) return
+  let text = ''
+  for (const item of el.children) {
+    if (item.localName === 't') text += item.textContent ?? ''
+    else if (item.localName === 'tab') text += '\t'
+    else if (item.localName !== 'rPr') return
+  }
+  return text
+}
+
+// Word can rewrite a fldSimple as several runs on save. Read only a complete,
+// non-nested instruction with a plain cached result. Never evaluate field codes.
+function fieldAt(nodes: Element[], index: number) {
+  const node = nodes[index]
+  if (node.localName === 'fldSimple') {
+    const runs = [...node.children].map(runText)
+    if (!runs.includes(undefined)) return {code: attr(node, 'instr').trim(), text: runs.join(''), end: index, cache: child(node, 'r')}
+    return
+  }
+  const boundary = (run: Element) => run.localName === 'r' && [...run.children].every(c => ['rPr', 'fldChar'].includes(c.localName))
+    ? attr(child(run, 'fldChar'), 'fldCharType') : ''
+  if (boundary(node) !== 'begin') return
+  let code = '', text = '', result = false
+  let cache: Element | undefined
+  for (let end = index + 1; end < nodes.length; end++) {
+    const run = nodes[end], type = boundary(run)
+    if (type === 'separate' && !result) result = true
+    else if (type === 'end' && result) return {code: code.trim(), text, end, cache}
+    else if (type || run.localName !== 'r') return
+    else if (result) {
+      const value = runText(run)
+      if (value === undefined) return
+      cache ??= run
+      text += value
+    } else {
+      if (![...run.children].every(c => ['rPr', 'instrText'].includes(c.localName))) return
+      code += children(run, 'instrText').map(el => el.textContent).join('')
+    }
+  }
+}
+
+const validLabel = (name: string) => /^[\p{L}\p{N}_.:+\/-]+$/u.test(name)
+
+// Recognise a display only when all its surrounding content is accounted for.
+// In particular, do not consume prose that happens to follow an inline equation.
+function equationLayout(p: Element) {
+  const nodes = [...p.children].filter(el => el.localName !== 'pPr' && el.localName !== 'proofErr')
+  const first = nodes[0], container = nodes[1]
+  const math = container?.localName === 'oMathPara' && children(container, 'oMath').length === 1
+    ? child(container, 'oMath') : container
+  if (math?.localName !== 'oMath') return
+  if (first.localName === 'bookmarkStart' && nodes.length === 3 && nodes[2].localName === 'bookmarkEnd' &&
+      attr(first, 'id') === attr(nodes[2], 'id') && /^MarginEq\d+$/.test(attr(first, 'name'))) {
+    return {math, name: attr(first, 'name'), tag: '', star: false, seq: false}
+  }
+  if (runText(first) !== '\t') return
+  let tail = '', start = -1, end = -1, name = '', id = '', seq = false
+  for (let i = 2; i < nodes.length; i++) {
+    const el = nodes[i]
+    if (el.localName === 'bookmarkStart' && start === -1) {
+      name = attr(el, 'name')
+      id = attr(el, 'id')
+      start = tail.length
+    } else if (el.localName === 'bookmarkEnd' && id && attr(el, 'id') === id && end === -1) end = tail.length
+    else {
+      const text = runText(el)
+      if (text !== undefined) { tail += text; continue }
+      const field = fieldAt(nodes, i)
+      if (!field || seq || !/^SEQ\s+Equation(?:\s+\\r\s+1)?(?:\s+\\\*\s+(?:ARABIC|MERGEFORMAT))*$/i.test(field.code) || !/^\d+$/.test(field.text)) return
+      seq = true
+      tail += field.text
+      i = field.end
+    }
+  }
+  if (start === -1 && /^\t\(\d+(?:[.-]\d+)*\)$/.test(tail)) { start = 2; end = tail.length - 1 }
+  if (start < 1 || end <= start) return
+  const tag = tail.slice(start, end), star = tail === `\t${tag}`
+  if ((!star && tail !== `\t(${tag})`) || !tag.trim() || /[\\{}$%#&_~^\r\n\t]/.test(tag)) return
+  return {math, name, tag, star, seq}
+}
+
+function wordEquations(body: Element, parts: Record<string, Uint8Array>, warnings: Set<string>) {
+  const labels = new Map<string, string>()
+  const refs = new Map<string, string>()
+  const displays = new Map<Element, Line>()
+  const headings = new Map<Element, string>()
+  let scope = ''
+  if (parts['docProps/custom.xml']) {
+    const props = xml(parts['docProps/custom.xml']).documentElement
+    for (const item of children(props, 'property')) {
+      const name = attr(item, 'name'), label = child(item, 'lpwstr')?.textContent ?? ''
+      if (/^MarginEq\d+$/.test(name) && validLabel(label)) labels.set(name, label)
+      if (name === 'MarginEqScope' && ['chapter', 'section', 'chapter-section'].includes(label)) scope = label
+    }
+  }
+  let next = 1, chapter = 0, section = 0
+  const styles = new Map([['MarginChapter', 'chapter'], ['MarginChapterStar', 'chapter*'], ['MarginSectionStar', 'section*']])
+  for (const p of children(body, 'p')) {
+    if (scope) {
+      const id = attr(child(child(p, 'pPr'), 'pStyle'))
+      const command = styles.get(id)
+      if (command) headings.set(p, command)
+      if (command === 'chapter') {
+        chapter++
+        section = 0
+        next = 1
+      } else if (id === 'Heading1') {
+        section++
+        if (scope !== 'chapter') next = 1
+      }
+    }
+    const layout = equationLayout(p)
+    if (!layout) continue
+    const {math, tag, star, seq, name} = layout
+    const ranges: TextRange[] = []
+    const text = formula(math, warnings, true, '', ranges)
+    if (!ranges.length) continue
+    const label = labels.get(name) ?? (validLabel(name) && !/^MarginNum\d+$/.test(name) ? name : '')
+    if (label && tag) refs.set(name, label)
+    const prefix = scope === 'chapter-section' ? `${chapter}.${section}.` : scope === 'section' ? `${section}.`
+      : scope === 'chapter' && chapter ? `${chapter}.` : ''
+    const auto = seq && !star && tag === prefix + next
+    if (auto) next++
+    else if (seq) warnings.add('部分 Word 公式编号与标题顺序不符，已按原编号保留为自定义标签。')
+    const command = !tag || auto ? '' : `\\tag${star ? '*' : ''}{${tag}}`
+    const before = tag ? '\\begin{equation}' : '\\['
+    const after = command + (label ? `\\label{${label}}` : '') + (tag ? '\\end{equation}' : '\\]')
+    const range = ranges[0]
+    const expr = text.slice(range.from, range.to)
+    displays.set(p, wrap({text: expr, ranges: [{...range, from: 0, to: expr.length}]}, before, after))
+  }
+  return {displays, refs, scope, headings}
+}
+
+function paragraphContent(p: Element, refs: Map<string, string>) {
+  const nodes = [...p.children]
+  if (!refs.size) return nodes
+  const content: (Element | string)[] = []
+  for (let i = 0; i < nodes.length; i++) {
+    const field = fieldAt(nodes, i)
+    const match = field && /^REF\s+(\w+)(\s+\\h)?(?:\s+\\\*\s+MERGEFORMAT)?$/i.exec(field.code)
+    const label = match && refs.get(match[1])
+    if (!field || !match || !label) { content.push(nodes[i]); continue }
+    const parens = runText(nodes[i - 1]) === '(' && runText(nodes[field.end + 1]) === ')'
+    if (parens) content.pop()
+    const star = !match[2] && /^MarginEq\d+$/.test(match[1])
+    const styles = runStyles(child(field.cache, 'rPr'))
+    const ref = `\\${parens ? 'eqref' : 'ref'}${star ? '*' : ''}{${label}}`
+    content.push(styles.join('') + ref + '}'.repeat(styles.length))
+    i = field.end + Number(parens)
+  }
+  return content
+}
+
+function paragraph(p: Element, warnings: Set<string>, refs: Map<string, string>): Line {
   let text = ''
   const ranges: TextRange[] = []
-  const simple = [...p.children].every(c => c.localName === 'pPr' || c.localName === 'oMath' || c.localName === 'oMathPara' || (c.localName === 'r' &&
+  const content = paragraphContent(p, refs)
+  const simple = content.every(c => typeof c === 'string' || c.localName === 'pPr' || c.localName === 'oMath' || c.localName === 'oMathPara' || (c.localName === 'r' &&
     [...c.children].every(x => x.localName === 'rPr' || x.localName === 't')))
-  const mathOnly = [...p.children].every(c => c.localName === 'pPr' || c.localName === 'oMath' ||
-    (c.localName === 'r' && !c.textContent?.trim()))
+  const mathOnly = content.every(c => typeof c !== 'string' && (c.localName === 'pPr' || c.localName === 'oMath' ||
+    (c.localName === 'r' && !c.textContent?.trim())))
   const visit = (el: Element, depth: number) => {
     if (depth > 48) throw new Error('Word 段落嵌套过深。')
     const nested = () => { for (const c of el.children) visit(c, depth + 1) }
@@ -154,9 +354,8 @@ function paragraph(p: Element, warnings: Set<string>): Line {
       case 'r': {
         const props = child(el, 'rPr')
         if (enabled(child(props, 'vanish'))) return
-        const styles = [['b', 'textbf'], ['i', 'textit'], ['u', 'underline']]
-          .filter(([prop]) => enabled(child(props, prop)))
-        for (const [, style] of styles) text += `\\${style}{`
+        const styles = runStyles(props)
+        text += styles.join('')
         nested()
         text += '}'.repeat(styles.length)
         return
@@ -188,14 +387,17 @@ function paragraph(p: Element, warnings: Set<string>): Line {
       case 'sdt': case 'sdtContent': case 'smartTag': case 'customXml': nested(); return
     }
   }
-  for (const el of p.children) visit(el, 0)
+  for (const el of content) {
+    if (typeof el === 'string') text += el
+    else visit(el, 0)
+  }
   return { text, ranges }
 }
 
-function table(el: Element, warnings: Set<string>): string {
+function table(el: Element, warnings: Set<string>, refs: Map<string, string>): string {
   warnings.add('表格按行列提取；合并单元格、内嵌表格与边框样式请对照原件核对。')
   const rows = children(el, 'tr').map(row => children(row, 'tc').map(cell =>
-    children(cell, 'p').map(p => paragraph(p, warnings).text.replaceAll('\\\\ ', ' ')).join(' ')))
+    children(cell, 'p').map(p => paragraph(p, warnings, refs).text.replaceAll('\\\\ ', ' ')).join(' ')))
   const columns = rows.reduce((n, row) => Math.max(n, row.length), 0)
   if (!columns) return ''
   if (columns > 128 || columns * rows.length > 50000) throw new Error('Word 表格过大。')
@@ -248,7 +450,9 @@ export function readWord(data: Uint8Array) {
     [...doc.getElementsByTagNameNS('*', 'instrText')].some(el => /\b(?:DDE(?:AUTO)?|INCLUDETEXT|INCLUDEPICTURE|LINK)\b/i.test(el.textContent ?? ''))
   if (active) warnings.add('文件包含嵌入内容、外部依赖或签名；不执行这些内容，导出时将重建文档。')
   const { styles, numbers, formats } = wordStyles(parts)
-  const head: Line[] = [{ text: '\\documentclass{ctexart}' }, { text: '\\usepackage{amsmath}' }]
+  const {displays, refs, scope, headings} = wordEquations(body, parts, warnings)
+  const head: Line[] = [{ text: scope.startsWith('chapter') ? '\\documentclass{ctexbook}' : '\\documentclass{ctexart}' }, { text: '\\usepackage{amsmath}' }]
+  if (scope.endsWith('section')) head.push({text: '\\numberwithin{equation}{section}'})
   const lines: Line[] = []
   let list = ''
   let listId = ''
@@ -265,7 +469,7 @@ export function readWord(data: Uint8Array) {
       }
       if (el.localName === 'tbl') {
         endList()
-        for (const text of table(el, warnings).split('\n')) lines.push({ text })
+        for (const text of table(el, warnings, refs).split('\n')) lines.push({ text })
         lines.push({ text: '' })
         continue
       }
@@ -276,7 +480,7 @@ export function readWord(data: Uint8Array) {
         continue
       }
       if (el.localName !== 'p') continue
-      let line = paragraph(el, warnings)
+      let line = displays.get(el) ?? paragraph(el, warnings, refs)
       if (!line.text.trim()) continue
       const props = child(el, 'pPr')
       const id = attr(child(props, 'pStyle'))
@@ -310,7 +514,9 @@ export function readWord(data: Uint8Array) {
         lines.push({ text: '\\maketitle' }, { text: '' })
         continue
       }
-      if (level) {
+      const command = headings.get(el)
+      if (command) line = wrap(line, `\\${command}{`, '}')
+      else if (level) {
         if (+level > 3) warnings.add('三级以下标题已合并到第三级。')
         const command = ['section', 'subsection', 'subsubsection'][Math.min(3, +level) - 1]
         line = wrap(line, `\\${command}{`, '}')
@@ -342,7 +548,8 @@ export async function patchWord(word: ReturnType<typeof readWord>, source: strin
     const payload = edited.slice(range.from, range.to + edited.length - line.text.length)
     if (range.display !== undefined) {
       if (!payload.trim() || payload.length > 8192 || tokenize(payload).some(t =>
-        t.value.startsWith('%') || ['$', '$$', '\\[', '\\]', '\\(', '\\)', '\\begin', '\\end'].includes(t.value))) return false
+        t.value.startsWith('%') || ['$', '$$', '\\[', '\\]', '\\(', '\\)', '\\tag', '\\label', '\\notag', '\\nonumber'].includes(t.value) ||
+        (t.value === '\\begin' || t.value === '\\end') && !safeMathEnv(t.env))) return false
       math.push({node: range.node, expr: payload, display: range.display})
       continue
     }

@@ -1,17 +1,26 @@
+import { equationIndex, type EquationEntry } from '../core/equations.ts'
 import type { TexBlock } from '../core/model.ts'
 import { beamerFrames, isBeamer, parseTex, plainTex } from '../core/tex.ts'
 import { emptyRun } from './offsets.ts'
 
-export interface Line extends TexBlock {index: number; number: string}
+export interface Line extends TexBlock {
+  index: number
+  number: string
+  equation?: EquationEntry
+  refs?: Map<string, string>
+}
 export interface Sheet {lines: Line[]; start: number; steps: number}
 export interface Heading {index: number; text: string; number: string; depth: number; steps?: number}
 
 export function structure(source: string) {
   const frames = isBeamer(source) ? beamerFrames(source) : []
   const sections = [0, 0, 0]
-  let figures = 0, equations = 0
+  const blocks = parseTex(source)
+  const equations = equationIndex(source, blocks)
+  const entries = new Map(equations.entries.map(entry => [entry.start, entry]))
+  let figures = 0
   const outline: Heading[] = []
-  const lines = parseTex(source).map((block, index): Line => {
+  const lines = blocks.map((block, index): Line => {
     // The structural parser trims separators for export. In the editor, include
     // horizontal spaces that are still being typed before a newline or brace.
     if (block.kind !== 'raw' && block.kind !== 'equation' && block.text !== emptyRun) {
@@ -31,8 +40,8 @@ export function structure(source: string) {
     }
     if (block.kind === 'abstract' && !frames.length) outline.push({index, text: '摘要', number: '', depth: 0})
     if (block.kind === 'caption') number = `图 ${++figures}`
-    if (block.kind === 'equation' && source.startsWith('\\begin{equation}', block.start)) number = `(${++equations})`
-    return {...block, index, number}
+    const equation = block.kind === 'equation' ? entries.get(block.start) : undefined
+    return {...block, index, number: equation?.number ?? number, equation, refs: equations.refs}
   })
   const slides: Sheet[] = []
   if (frames.length) {
@@ -46,7 +55,7 @@ export function structure(source: string) {
       slides.push({lines: sliced, start: frame.start, steps: frame.steps})
     }
   }
-  return {lines, outline, slides}
+  return {lines, outline, slides, equations}
 }
 
 export function paginate(lines: Line[], heights: number[], source: string) {

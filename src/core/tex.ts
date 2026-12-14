@@ -1,6 +1,6 @@
 import type { Deck, ImportResult, TexBlock } from './model.ts'
 import { buildDeck, type Frame } from './tex-deck.ts'
-import { afterOptions, inlineCommand, plainTex, skipSpace, tokenize, type Token } from './tex-text.ts'
+import { afterOptions, bracedArgument, inlineCommand, plainTex, safeMathEnv, skipSpace, tokenize, type Token } from './tex-text.ts'
 
 export { escapeTex, plainTex } from './tex-text.ts'
 
@@ -16,7 +16,7 @@ const containers = new Set([
   'document', 'itemize', 'enumerate', 'description', 'figure', 'figure*', 'table', 'table*',
   'center', 'flushleft', 'flushright', 'quote', 'quotation', 'columns', 'column',
 ])
-const equations = /^(?:equation|displaymath|align|gather|multline)\*?$/
+const equations = /^(?:equation|align|gather|multline)\*?$|^displaymath$/
 const layout = new Set([
   '\\par', '\\maketitle', '\\titlepage', '\\centering', '\\noindent', '\\indent', '\\newpage',
   '\\clearpage', '\\bigskip', '\\medskip', '\\smallskip', '\\pause', '\\label',
@@ -25,6 +25,69 @@ const paragraphGap = /(?:\r\n|\r(?!\n)|\n)[ \t]*[\r\n]/
 
 function groupEnd(tokens: Token[], i: number) {
   return tokens[i]?.value === '{' ? tokens[i].close : undefined
+}
+
+interface DisplayRow {
+  begin: number
+  limit: number
+  first: number
+  last: number
+  marks: number[]
+}
+
+/** Keep delimiters, row spacing, comments and numbering outside each payload.
+ * A marker embedded in the middle of a formula cannot be edited as a single range. */
+export function displayRows(tokens: Token[], begin: number): DisplayRow[] | undefined {
+  const {value, env, close} = tokens[begin]
+  if (close === undefined || !(value === '\\[' || value === '$$' || (value === '\\begin' && env && equations.test(env)))) return
+  const multi = /^(align|gather)\*?$/.test(env ?? '')
+  const rows: DisplayRow[] = []
+  let start = begin, first = -1, last = -1
+  let marks: number[] = []
+  for (let i = begin + 1; i < close; i++) {
+    const {value: v, close: end} = tokens[i]
+    if (/^[\s%]/.test(v)) continue
+    if (v === '\\\\' && multi) {
+      if (first < 0) return
+      if (tokens[i + 1]?.value === '*') i++
+      const opt = skipSpace(tokens, i + 1)
+      if (tokens[opt]?.value === '[') {
+        const stop = tokens[opt].close
+        if (stop === undefined || stop >= close) return
+        i = stop
+      }
+      rows.push({begin: start, limit: i + 1, first, last, marks})
+      start = i + 1
+      marks = []
+      first = last = -1
+    } else if (/^\\(?:label|tag|notag|nonumber)$/.test(v)) {
+      const conflict = (cmd: string) => cmd === '\\label' ? cmd : 'number'
+      if (marks.some(mark => conflict(tokens[mark].value) === conflict(v))) return
+      marks.push(i)
+      if (v === '\\tag' || v === '\\label') {
+        const arg = bracedArgument(tokens, i, v === '\\tag')
+        if (!arg || arg.close >= close) return
+        i = arg.close
+      }
+    } else {
+      if (/^\\(?:intertext|shortintertext|displaybreak|cr|omit|noalign)$/.test(v)) return
+      if (first < 0) first = i
+      else if (marks.at(-1)! >= last) return
+      if (v === '{' || v === '\\begin') {
+        if (end === undefined || end >= close) return
+        i = end
+      }
+      last = i + 1
+    }
+  }
+  if (first < 0 && rows.length) {
+    if (marks.length) return
+    rows.at(-1)!.limit = close + 1
+  } else {
+    if (first < 0) first = last = close
+    rows.push({begin: start, limit: close + 1, first, last, marks})
+  }
+  return rows
 }
 
 function preamble(tokens: Token[], source: string) {
@@ -55,9 +118,21 @@ function preamble(tokens: Token[], source: string) {
 function editable(tokens: Token[], first: number, limit: number, equation: boolean, macros: Set<string>) {
   let mathEnd = -1
   let depth = 0
+  const environments: number[] = []
   for (let i = first; i < limit; i++) {
     const { value, close, env } = tokens[i]
-    if (value.startsWith('%') || env || macros.has(value) || value === '\\label') return false
+    if (value.startsWith('%') || macros.has(value) || /^\\(?:label|tag|notag|nonumber|verb|literal)$/.test(value)) return false
+    if (value === '\\begin' || value === '\\end') {
+      if (!(equation || i < mathEnd) || !safeMathEnv(env)) return false
+      if (value === '\\begin') {
+        if (close === undefined || close >= (equation ? limit : mathEnd)) return false
+        environments.push(close)
+      } else if (environments.pop() !== i) return false
+    }
+    if (value === '\\ref' || value === '\\eqref') {
+      const arg = bracedArgument(tokens, i, true)
+      if (!arg || arg.close >= limit) return false
+    }
     if (value === '{') depth++
     if (value === '}' && --depth < 0) return false
     if (i === mathEnd) continue
@@ -66,7 +141,7 @@ function editable(tokens: Token[], first: number, limit: number, equation: boole
       mathEnd = close
     } else if (value.startsWith('\\') && !inlineCommand(value) && !equation && i > mathEnd) return false
   }
-  return depth === 0
+  return depth === 0 && environments.length === 0
 }
 
 /** A structural estimate, not the number of pages produced by a TeX compiler. */
@@ -111,12 +186,8 @@ function analyze(source: string) {
     if (kind !== 'raw') {
       while (first < last && /^[\s%]/.test(tokens[first].value)) first++
       while (last > first && /^[\s%]/.test(tokens[last - 1].value)) last--
-      if (kind === 'equation' && tokens[first]?.value === '\\label') {
-        const label = groupEnd(tokens, skipSpace(tokens, first + 1))
-        if (label !== undefined && label < last) first = skipSpace(tokens, label + 1)
-      }
-      // A trailing label belongs to the wrapper, not to the formula or caption being replaced.
-      if (tokens[last - 1]?.value === '}') {
+      // Display markers have already been separated by displayRows.
+      if (kind !== 'equation' && tokens[last - 1]?.value === '}') {
         for (let i = first; i < last; i++) {
           if (tokens[i].value === '\\label' && groupEnd(tokens, skipSpace(tokens, i + 1)) === last - 1) {
             last = i
@@ -192,8 +263,10 @@ function analyze(source: string) {
     } else if (v === '\\begin' && env || v === '\\[' || v === '$$' || v === '\\literal') {
       flush(i)
       if (close !== undefined) {
-        const kind = env === 'abstract' ? 'abstract' : !env || equations.test(env) ? 'equation' : 'raw'
-        add(kind, i, close + 1, i + 1, close)
+        const rows = displayRows(tokens, i)
+        if (rows && rows.every(row => editable(tokens, row.first, row.last, true, macros))) {
+          for (const row of rows) add('equation', row.begin, row.limit, row.first, row.last)
+        } else add(env === 'abstract' ? 'abstract' : 'raw', i, close + 1, i + 1, close)
         i = close + 1
       } else {
         const end = env && v === '\\begin' ? tokens.length : i + 1

@@ -1,5 +1,5 @@
 import katex from 'katex'
-import { tokenize } from '../core/tex-text.ts'
+import { safeMathEnv, tokenize } from '../core/tex-text.ts'
 
 /** Keep the editor's acceptance check and the paper/print renderer in sync. */
 export function renderFormula(tex: string, inline = false) {
@@ -14,7 +14,8 @@ export function checkFormula(tex: string) {
   if (/\\placeholder\b|\\sqrt(?:\[[^\]]*\])?\s*\{\s*\}|[\^_]\s*\{\s*\}/.test(tex)) return '还有空位未填写。'
   let depth = 0
   const tokens = tokenize(tex)
-  for (const [i, {value}] of tokens.entries()) {
+  for (const [i, {value, env, close}] of tokens.entries()) {
+    if (safeMathEnv(env) && (value === '\\end' || (value === '\\begin' && close !== undefined))) continue
     if (/^\\[dt]?frac$/.test(value)) {
       let arg = i + 1
       for (let j = 0; j < 2; j++) {
@@ -29,7 +30,7 @@ export function checkFormula(tex: string) {
     if (value === '{' && ++depth > 48) return '公式嵌套较深，请在文稿源码中编辑。'
     if (value === '}') depth--
     if (['$', '$$', '\\(', '\\)', '\\[', '\\]'].includes(value)) return '这里只填公式内容，不需要外层定界符。'
-    if (value.startsWith('%') || /^\\(?:begin|end|label|tag|verb|literal|(?:re)?newcommand|providecommand|[egx]?def|let|url|href|includegraphics|html\w*)$/.test(value)) {
+    if (value.startsWith('%') || /^\\(?:begin|end|label|tag|notag|nonumber|verb|literal|(?:re)?newcommand|providecommand|[egx]?def|let|url|href|includegraphics|html\w*)$/.test(value)) {
       return '这段公式包含特殊命令，请在文稿源码中编辑。'
     }
   }

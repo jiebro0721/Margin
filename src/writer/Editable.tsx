@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import 'katex/dist/katex.min.css'
 import { escapeTex } from '../core/tex.ts'
-import { tokenize } from '../core/tex-text.ts'
+import { bracedArgument, tokenize } from '../core/tex-text.ts'
+import { displayEquation } from '../core/equations.ts'
 import { renderFormula } from './formula.ts'
 import { emptyRun, lineBreak, normalized, runText } from './offsets.ts'
 import { Plot } from './Plot.tsx'
@@ -12,6 +13,7 @@ export interface PaperActions {
   select: (from: number, to: number) => void
   inspect: (line: Line) => void
   equation: (from: number, to: number) => void
+  reference: (label: string, line: Line) => void
   enter: (line: Line, from: number, to: number) => void
   move: (line: Line, delta: -1|1, merge: boolean) => void
 }
@@ -103,6 +105,24 @@ function inline(line: Line, actions?: PaperActions) {
     let afterMath = false
     for (let i = first; i < last; i++) {
       const token = tokens[i]
+      if (token.value === '\\eqref' || token.value === '\\ref') {
+        const arg = bracedArgument(tokens,i,true)
+        if (arg && arg.close < last) {
+          const label = line.text.slice(arg.from,arg.to).trim(), value = line.refs?.get(label)
+          if (value !== undefined || token.value === '\\eqref') {
+            const wrapped = token.value === '\\eqref'
+            const broken = !value || value === '??'
+            const text = broken ? '??' : value
+            children.push(run(pos,token.start))
+            children.push(<button key={`reference-${arg.from}`} className={`eq-ref${broken ? ' broken' : ''}`}
+              title={`${broken ? '检查引用' : '定位到公式'} ${label}`} onClick={() => actions?.reference(label,line)}>
+              {wrapped ? `(${text})` : text}</button>)
+            afterMath = true
+            pos = tokens[arg.close].end; i = arg.close
+            continue
+          }
+        }
+      }
       const math = token.value === '$' || token.value === '\\('
       const style = depth < 24 && /^\\(textbf|textit|emph|underline)$/.test(token.value) && tokens[i + 1]?.value === '{'
       if (!math && !style) continue
@@ -132,8 +152,8 @@ export function Block({line, actions}: {line: Line; actions?: PaperActions}) {
   const {kind, text, number} = line
   if (kind === 'raw') return text.includes('\\begin{tikzpicture}') ? <Plot tex={text} onOpen={() => actions?.inspect(line)} /> :
     <button className="raw-source" title="此内容需要源代码编辑" onClick={() => actions?.inspect(line)}>{text}</button>
-  if (kind === 'equation') return <button className="block-formula" title="编辑公式" onClick={() => actions?.equation(line.from, line.to)}>
-    <MathDisplay tex={text} /><span>{number}</span></button>
+  if (kind === 'equation') return <button className="block-formula" title={line.equation?.editable ? '编辑公式与编号' : '在源码中查看公式'} onClick={() => actions?.equation(line.from, line.to)}>
+    <span className="block-expression"><MathDisplay tex={displayEquation(text)}/></span><span className="block-number">{number}</span></button>
   return <>{kind === 'abstract' && <b className="summary-label">摘要</b>}
     {kind === 'item' && <span className="item-bullet">•</span>}
     {number && <span className="section-number">{number}</span>}{inline(line, actions)}</>

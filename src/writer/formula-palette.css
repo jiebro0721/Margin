@@ -1,0 +1,148 @@
+.formula-palette {
+  --tray:154px;
+  --cell:65px;
+  --primary-cell:92px;
+  --symbol:38px;
+  --glyph:31px;
+  --gap:6px;
+  --inset:9px;
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:35px var(--tray) 39px;
+  min-width:0;
+  font-size:12px;
+  color:#425861;
+}
+.formula-palette :is(.formula-tabs,.formula-categories,.formula-palette-footer,.formula-remap,.formula-matrix-builder,.formula-context-tip),
+.formula-palette :is(.formula-tabs,.formula-palette-footer,.formula-remap,.formula-matrix-builder) button {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  white-space:nowrap;
+}
+.formula-tabs {border-bottom:1px solid #d7e4e3}
+.formula-tabs .formula-categories {flex:1;height:100%;overflow-x:auto;gap:2px;justify-content:space-between;scrollbar-width:none}
+.formula-tabs button {flex:none;height:100%;padding:0 9px;position:relative;color:#4c606b;font-weight:500;border-radius:7px 7px 0 0}
+.formula-tabs button svg {color:#527689}
+.formula-tabs button:focus-visible {outline-offset:-2px}
+.formula-tabs button:hover,.formula-tabs button[aria-pressed=true] {background:#ecf7f3;color:var(--teal)}
+.formula-tabs button:is(:hover,[aria-pressed=true]) svg {color:inherit}
+.formula-tabs button[aria-pressed=true]::after {content:'';position:absolute;inset:auto 5px 0;height:2px;border-radius:2px;background:#16806c}
+.formula-tabs .formula-keymap {margin-left:6px;padding-right:5px}
+.formula-keymap kbd,.formula-bindings kbd {padding:1px 5px;border-radius:4px;border:1px solid #d5e0e2;background:#fff;box-shadow:0 1px 0 #1322200c}
+
+.formula-tray,.formula-help {min-height:0;overflow:auto;overscroll-behavior:contain;padding:var(--inset) 1px}
+.formula-templates,.formula-symbols,.formula-examples,.formula-bindings,.formula-hints {
+  display:grid;
+  grid-template-columns:repeat(8,minmax(0,1fr));
+  gap:var(--gap);
+}
+.formula-examples {grid-template-columns:repeat(3,minmax(0,1fr))}
+.formula-item {position:relative;height:var(--cell);min-width:0}
+.formula-tray:is([data-section="常用结构"],[data-section="矩阵"]) .formula-templates .formula-item {height:var(--primary-cell)}
+.formula-templates .formula-item[data-example] {grid-column:span 2}
+.formula-insert {
+  display:flex;
+  width:100%;
+  height:100%;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:2px;
+  overflow:hidden;
+  color:#4b616c;
+  background:linear-gradient(#fff,#f7fafb);
+  border:1px solid #dce5e8;
+  border-radius:8px;
+}
+.formula-thumbnail {display:grid;place-items:center;max-width:100%;font:17px/1.1 KaTeX_Main,'Cambria Math',serif;height:37px;color:#173a4b}
+.formula-thumbnail .amsrm {color:#268877}
+.formula-tray[data-section="常用结构"] .formula-thumbnail {font-size:20px;height:40px}
+.formula-tray[data-section="矩阵"] .formula-thumbnail {font-size:14px;height:52px}
+.formula-item[data-example] .formula-thumbnail {font-size:14px}
+.formula-caption,.formula-bindings button span {max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.formula-item .formula-insert kbd {color:#627783;line-height:1.3;padding:1px 5px;background:#edf2f5;border-radius:4px}
+.formula-symbols {grid-template-columns:repeat(16,minmax(0,1fr));gap:4px;margin-top:var(--gap)}
+.formula-symbols .formula-item {height:var(--symbol)}
+.formula-symbols .formula-insert {border:1px solid transparent;border-radius:6px;background:#f1f6f6;color:#204a50;font:20px KaTeX_Main,'Cambria Math',serif}
+.formula-symbols.expanded {grid-template-columns:repeat(10,minmax(0,1fr));margin:0}
+.formula-symbols.expanded .formula-item {height:var(--glyph)}
+.formula-symbols.expanded .formula-insert {background:#f4f7fa;color:#244559}
+.formula-item:hover .formula-insert:enabled,.formula-insert:focus-visible,.formula-bindings button:is(:hover,[aria-pressed=true]) {
+  color:var(--teal);
+  border-color:#89c4b4;
+  background:#ecf8f4;
+  box-shadow:0 1px 3px #19564e0a;
+}
+.formula-item:hover :is(.formula-thumbnail,kbd) {color:var(--teal)}
+.formula-insert:focus-visible,.formula-bindings button:focus-visible {outline-offset:-2px}
+.formula-star {position:absolute;top:2px;right:2px;display:grid;place-items:center;width:19px;height:19px;border-radius:5px;color:#537e82;opacity:0;pointer-events:none}
+.formula-symbols .formula-star {top:0;right:0;width:15px;height:15px}
+.formula-item:is(:hover,:focus-within) .formula-star,.formula-star[aria-pressed=true] {opacity:1;pointer-events:auto}
+.formula-star:is(:hover,[aria-pressed=true]) {color:#b57415}
+.formula-star:hover {background:#fff3d7}
+.formula-empty {display:grid;grid-column:1/-1;place-items:center;height:100%;min-height:48px;text-align:center;color:#657983}
+
+.formula-palette-footer {border-top:1px solid #e2eaeb;padding-top:6px}
+.formula-search {position:relative;min-width:90px;width:184px}
+.formula-search svg {position:absolute;left:9px;top:50%;transform:translateY(-50%);color:#71858e;pointer-events:none}
+.formula-search input {height:28px;padding:3px 6px 3px 29px;line-height:1.4;background:#fbfdfd}
+.formula-palette-footer button,.formula-remap button {padding:0 8px;height:27px;border-radius:6px;flex:none}
+.formula-palette-footer button:is(:hover,[aria-pressed=true]),.formula-remap button:hover {color:var(--teal);background:var(--mint)}
+.formula-legend {margin-left:auto;overflow:hidden;text-overflow:ellipsis;color:#637880}
+.formula-legend code {padding-left:3px;font:12px Consolas,monospace;color:#166e63}
+.formula-legend kbd {color:#346589}
+.formula-context-tip {color:#647882;padding-left:12px;border-left:1px solid #dbe3e4;margin-left:6px}
+.formula-matrix-builder {justify-content:center;min-height:var(--symbol);margin-top:var(--gap);background:#f1f6f6;border-radius:7px;flex-wrap:wrap}
+.formula-matrix-builder select {border:1px solid #d1dede;border-radius:5px;background:white;padding:3px 5px;height:26px}
+.formula-matrix-builder button {height:26px;padding:0 9px;border-radius:5px;background:var(--teal);color:white}
+.formula-matrix-builder button:hover:enabled {background:#0c5647}
+
+.formula-help {grid-row:2/4;display:flex;flex-direction:column;gap:8px;padding-bottom:0}
+.formula-bindings {overflow:auto;overscroll-behavior:contain;min-height:56px;flex:1;align-content:start}
+.formula-bindings button {display:grid;justify-items:center;gap:4px;padding:6px 1px;border-radius:7px;border:1px solid #deeaec;background:#f4f8f9;min-width:0}
+.formula-bindings button[aria-pressed=true] kbd {color:var(--teal);border-color:currentColor}
+.formula-bindings button kbd {padding-inline:3px;max-width:100%}
+.formula-remap {flex-wrap:wrap}
+.formula-remap .formula-search {width:146px}
+.formula-remap [role=status] {flex:1;min-width:170px;white-space:normal;padding:0 4px}
+.formula-remap button {border:1px solid #dce6e5;color:#335e61}
+.formula-hints {grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid #e1eaeb;padding-top:9px;gap:7px 20px}
+.formula-hints span {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;color:#627780}
+.formula-hints kbd {color:#1c504c;font-weight:500}
+
+@media (max-height:740px) {
+  .formula-palette {--tray:126px;--cell:55px;--primary-cell:80px;--symbol:30px;--glyph:25px;--gap:4px;--inset:6px;grid-template-rows:30px var(--tray) 32px}
+  .formula-palette-footer {padding-top:3px}
+  .formula-help {gap:5px}
+  .formula-hints {gap:3px 16px;padding-top:6px}
+  .formula-thumbnail {height:31px;font-size:15px}
+  .formula-tray[data-section="常用结构"] .formula-thumbnail {font-size:18px;height:34px}
+  .formula-tray[data-section="矩阵"] .formula-thumbnail {font-size:13px;height:46px}
+}
+@media (max-width:850px) {
+  .formula-tabs button {padding-inline:6px}
+  .formula-categories button svg {display:none}
+  .formula-legend {display:none}
+  .formula-context-tip {margin-left:auto}
+  .formula-palette .formula-remap [role=status] {flex-basis:100%;order:1;padding-left:0}
+  .formula-remap .formula-search {margin-right:auto}
+  .formula-bindings {grid-template-columns:repeat(6,minmax(0,1fr))}
+}
+@media (max-width:710px) {
+  .formula-tabs .formula-categories {scrollbar-width:thin}
+  .formula-templates,.formula-bindings {grid-template-columns:repeat(4,minmax(0,1fr))}
+  .formula-symbols,.formula-symbols.expanded {grid-template-columns:repeat(8,minmax(0,1fr))}
+  .formula-hints,.formula-examples {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .formula-tray[data-section="矩阵"] {display:flex;flex-direction:column;gap:var(--gap)}
+  .formula-tray[data-section="矩阵"] .formula-templates {flex:none}
+  .formula-matrix-builder {order:-1;flex:none;margin-top:0;padding:4px}
+}
+@media (max-width:560px) {
+  .formula-palette .formula-context-tip,.formula-keymap kbd {display:none}
+  .formula-tabs .formula-keymap {margin-left:0}
+  .formula-templates,.formula-bindings {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .formula-symbols,.formula-symbols.expanded {grid-template-columns:repeat(6,minmax(0,1fr))}
+  .formula-examples {grid-template-columns:minmax(0,1fr)}
+  .formula-palette-footer button {padding:0 4px}
+}

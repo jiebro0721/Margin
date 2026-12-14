@@ -103,6 +103,17 @@ export function updateContent(p: Project, next: DocumentBody): Project {
     if (t.type !== 'text' || t.detached) return c
     if (t.to <= start) return c
     if (t.from >= end) return {...c, anchor: {...t, from: t.from + delta, to: t.to + delta}}
+    // A package insertion plus an edit later in the body can enclose untouched
+    // comments. Keep one only when its full context survives unambiguously.
+    if (t.quote && t.from >= start && t.to <= end) {
+      const left = Math.max(start,t.from-24), right = Math.min(end,t.to+24)
+      const context = a.slice(left,right), found = b.indexOf(context,start)
+      if (context.length >= t.quote.length + 8 && a.indexOf(context) === left && a.lastIndexOf(context) === left &&
+          found >= 0 && found + context.length <= end + delta && b.lastIndexOf(context) === found && b.indexOf(context) === found) {
+        const shift = found - left
+        return {...c, anchor: {...t, from: t.from + shift, to: t.to + shift}}
+      }
+    }
     return {...c, anchor: {...t, detached: true}}
   })
   return {...p, content: next, comments}

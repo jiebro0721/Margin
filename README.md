@@ -2,7 +2,7 @@
 
 Margin 是一款本地优先的中文桌面编辑器。你可以直接在纸面改文稿，也可以把 LaTeX 源码放在旁边一起看。需要做汇报时，从文稿另建一份演示，文字和图形可以单独移动、修改，不会反写原稿。
 
-**0.1.1 · Windows x64 开发预览**。基础编辑不需要账号、Office、TeX 发行版或 AI 服务。当前没有接入 DSH、云端识别或 Agent 工作台。
+**0.1.2 · Windows x64 开发预览**。基础编辑不需要账号、Office、TeX 发行版或 AI 服务。当前没有接入 DSH、云端识别或 Agent 工作台。
 
 ![Margin 文稿编辑器：章节大纲、可编辑的研究报告和本地批注](docs/manuscript.png)
 
@@ -22,19 +22,38 @@ Margin 是一款本地优先的中文桌面编辑器。你可以直接在纸面�
 
 **第一次试试写二分之一。** 点「分数」，在上面的方框里输入 `1`，按 `Tab` 跳到下面，输入 `2`，按 `Ctrl+Enter` 应用。也可以直接输入 `1/2`。想给现有的 `a+b` 加根号，选中它再按 `Ctrl+2` 即可。
 
+### 编号和正文引用
+
+选择「独立成行」后，默认自动编号，也可选不编号、自定义序号或去掉括号。序号靠右，公式居中。点已有公式可编辑序号和引用标签。选中普通正文中的行内公式，也可改成独立成行。
+
+把光标放到正文，点工具栏的 **# 编号**，按序号、标签或公式内容查找并插入引用。点击正文中的引用可以回到公式。全文连续、按节、按章三种规则写回 LaTeX 源码，按章需要有章的文档类。批量补号只处理可编辑且尚未编号的独立公式。自定义序号不占自动计数，改标签会同步更新已识别的引用。重复、失效或仍在使用的标签会有提示。复杂计数宏和多行对齐环境请回源码编辑。
+
+![按节编号，查看公式、编辑标签和插入引用](docs/formula-numbering.png)
+
+### 鼠标、候选和按键可以混用
+
+在可视化输入框键入 `/fr` 或 `\fr`，随输入查看匹配的 LaTeX 命令和图形。按方向键选择，用空格、回车、Tab、数字 1 至 5 或点击插入。`Esc` 只关闭当前候选，`//` 输入斜杠。面板支持按中文名称、符号和命令搜索，点星标收藏。矩阵可以指定行列数。
+
+![可视化输入中的命令候选](docs/formula-suggest.png)
+
 | 在可视化公式框内 | 默认按键 |
 | --- | --- |
 | 分数、根号、上标、下标 | `Ctrl+1`、`Ctrl+2`、`Ctrl+3`、`Ctrl+4` |
 | 括号、绝对值、求和、积分 | `Ctrl+5`、`Ctrl+6`、`Ctrl+7`、`Ctrl+8` |
 | 跳到下一空、上一空 | `Tab`、`Shift+Tab` |
 | 移出当前分母、指数等结构 | 空格 |
+| 临时输入一个希腊字母 | `Ctrl+G` 后按 `a`、`b`、`g`、`Shift+G` 等 |
+| 在矩阵中向对应方向插入行或列 | `Alt` + 方向键 |
+| 可视化与源码切换、从源码返回可视化 | `Ctrl+Tab`、`Shift+Enter` |
 | 撤销、重做公式中的输入 | `Ctrl+Z`、`Ctrl+Y` |
 | 应用、取消 | `Ctrl+Enter`、`Esc` |
 | 查看和修改快捷键 | `F1` |
 
-按 `F1` 后，点击要修改的结构，按下 `Ctrl` 或 `Alt` 加一个字母或数字。八个结构键只在可视化公式框里生效，设置保存在本机，可以点「恢复默认」。输入 `x^2`、`x_1`、`sqrt`、`pi`、`@a` 也能写出上标、下标、根号、π 和 α。
+右键点击工具可直接改键，也可以在 `F1` 面板搜索。按下 `Ctrl` 或 `Alt` 加字母或数字，字母还可以配合 `Shift`。`Delete` 清除，`Esc` 放弃。设置仅在可视化公式框里生效，保存在本机。可以选用参考 [AxMath 帮助](https://www.axsoft.co/AxMath-help.pdf) 的常用键位或恢复默认。输入 `x^2`、`x_1`、`sqrt`、`pi`、`@a` 也能写出上标、下标、根号、π 和 α。
 
-![公式快捷键设置，含八个可修改的结构键和输入提示](docs/formula-keys.png)
+![按工具搜索和设置公式快捷键](docs/formula-keys.png)
+
+![预设矩阵、分段函数和自选行列的矩阵](docs/formula-matrix.png)
 
 「常用公式」里有求根公式、算术平均数等六个可继续修改的示例。方框没填完时，面板会显示剩余数量。需要精确调整命令时可切到「LaTeX 源码」。遇到不支持的语法，保留原文并在文稿源码中编辑。
 
@@ -66,7 +85,7 @@ npm start
 
 文稿可导出 **TeX、DOCX、PDF**，演示可导出 **PPTX、PDF**。PDF 使用当前快速排版，**不是 LaTeX 编译产物**。正式投稿前请在可信的 TeX 环境中核对。演示 PDF 不含演讲者备注，PPTX 会携带备注。
 
-Word 的分式、根式、上下标、求和、积分等通过原生公式格式 OMML 读写。在简单段落中只改一处可识别的公式时，优先替换副本里的对应公式。矩阵等暂不支持的结构在导入时会标明需查看原件。重建 DOCX 时，无法转换的公式会保留为 LaTeX 文本。交付前请在 Word 中核对公式、字体和分页。
+Word 的分式、根式、上下标、求和、积分、常规矩阵和分段函数等通过原生公式格式 OMML 读写。只改一处可识别的公式时，优先替换副本里的对应公式。重建 DOCX 会使用制表位、书签和 Word 的 SEQ、REF 域保留可识别的编号与引用。Word 内调整顺序后可全选并按 F9 更新域。复杂的自定义域、特殊矩阵和未知命令仍需核对原件，无法转换的公式会保留为 LaTeX 文本。
 
 ### 哪些内容保存在本机？
 
@@ -91,7 +110,7 @@ Word 的分式、根式、上下标、求和、积分等通过原生公式格式
 
 ## 公式编辑器的开源参考
 
-可视化输入使用 [MathLive](https://github.com/arnog/mathlive)（MIT），文稿排版使用 [KaTeX](https://github.com/KaTeX/KaTeX)。空格移出结构、短串输入和分类公式库的交互分别参考了 [MathQuill](https://github.com/mathquill/mathquill/blob/master/docs/Config.md)、[Obsidian LaTeX Suite](https://github.com/artisticat1/obsidian-latex-suite) 和 [Obsidian Formula Library](https://github.com/strangelion/obsidian-formula-library)。公式工具栏和八个可自定义的结构键由 Margin 提供。
+可视化输入使用 [MathLive](https://github.com/arnog/mathlive)（MIT），文稿排版使用 [KaTeX](https://github.com/KaTeX/KaTeX)。空格移出结构、短串输入和分类公式库的交互分别参考了 [MathQuill](https://github.com/mathquill/mathquill/blob/master/docs/Config.md)、[Obsidian LaTeX Suite](https://github.com/artisticat1/obsidian-latex-suite) 和 [Obsidian Formula Library](https://github.com/strangelion/obsidian-formula-library)。公式面板与候选共用 7 类工具的命令目录。
 
 ## 许可
 

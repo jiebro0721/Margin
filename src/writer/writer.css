@@ -46,7 +46,7 @@
 .mode-switch button {display:flex;align-items:center;justify-content:center;gap:6px;height:26px;padding:0 12px;color:#64727b;border-radius:5px;font-size:12px;font-weight:500}
 .mode-switch button:hover {color:#1d4139}
 .mode-switch button[aria-pressed=true] {color:var(--teal);background:white;box-shadow:0 1px 3px #1d282512,0 0 0 1px #1b382c08;font-weight:600}
-@container editor (width < 690px) {
+@container editor (width < 760px) {
   .type-tools .insert-formula {width:31px}
   .insert-formula span {display:none}
   .format-bar {padding:0 10px;gap:1px}
@@ -54,12 +54,12 @@
   .type-tools {gap:0}
   .format-bar .bar-divider {margin:0 4px}
 }
-@container editor (width < 590px) {
+@container editor (width < 615px) {
   .mode-switch button span {display:none}
   .format-select {width:81px}
   .type-tools button:last-child {display:none}
 }
-@container editor (width < 465px) {
+@container editor (width < 492px) {
   .type-tools .bar-divider,.type-tools button:nth-child(3),.format-bar>.bar-divider {display:none}
   .type-tools .icon-btn {width:25px}
   .format-bar {padding:0 5px}
@@ -88,7 +88,7 @@
 .tex-block {position:relative;scroll-margin:45px 0;cursor:text;white-space:pre-wrap}
 .paper-run {outline:none;user-select:text;caret-color:var(--teal);cursor:text;min-width:1px}
 .paper-run:empty::after {content:'\200b'}
-.paper-run:empty:is(:has(+.inline-formula),.inline-formula + .paper-run) {display:inline-block;min-width:.34em}
+.paper-run:empty:is(:has(+.inline-formula,+.eq-ref),.inline-formula + .paper-run,.eq-ref + .paper-run) {display:inline-block;min-width:.34em}
 .kind-paragraph>.paper-run:only-child:empty {display:inline-block;min-width:100%;min-height:1.9em}
 .paper-content:not(:has(.kind-paragraph ~ .kind-paragraph))>.kind-paragraph>.paper-run:only-child:empty:not(:focus)::after {content:'点击开始写作…';color:#88959c}
 .paper-run:focus {background:#1f765303;box-shadow:0 1px #37937b46}
@@ -120,8 +120,15 @@
 .inline-formula, .rich-run {padding:0 2px;text-align:inherit;letter-spacing:inherit;vertical-align:baseline}
 .inline-formula:hover,.rich-run:hover,.block-formula:hover,.plot:hover {background:#377d6507;border-radius:4px;outline:1px dashed #79b4a3}
 .tex-block.kind-equation {padding:4px 0 10px}
-.block-formula {display:grid;align-items:center;width:100%;grid-template-columns:1fr auto;overflow:auto}
-.block-formula>span:last-child {font-family:Georgia,serif}
+.block-formula {display:grid;align-items:center;width:100%;grid-template-columns:minmax(0,1fr) minmax(0,max-content) minmax(0,1fr);overflow:auto}
+.block-expression {grid-column:2;min-width:0;overflow:auto}
+.block-number {font-family:Georgia,serif;justify-self:end;padding-left:.55em;white-space:nowrap}
+.block-formula:has(.block-number:not(:empty)) {grid-template-columns:minmax(12%,1fr) minmax(0,max-content) minmax(12%,1fr)}
+.block-number:not(:empty) {max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:right}
+.eq-ref {font-family:Georgia,serif;color:var(--teal);vertical-align:baseline;user-select:text}
+.eq-ref:hover {text-decoration:underline;text-underline-offset:3px}
+.eq-ref.broken {color:#ae4a26;text-decoration:underline wavy}
+.print-host .eq-ref {color:inherit;text-decoration:none}
 .math-error {color:#ad4d2a;white-space:pre-wrap}
 .raw-source {display:block;white-space:pre-wrap;text-align:left;width:100%;font:13px/1.6 Consolas,monospace;color:#53636a;border-left:2px solid #bbcdcd;background:#f4f7f8;padding:10px;margin:8px 0;overflow-wrap:anywhere}
 .raw-source:hover {background:var(--mint)}

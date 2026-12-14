@@ -8,6 +8,15 @@ export interface Token {
 }
 
 const literalEnvs = new Set(['verbatim', 'verbatim*', 'Verbatim', 'lstlisting', 'minted', 'comment'])
+const mathEnvs = new Set([
+  'matrix', 'pmatrix', 'bmatrix', 'Bmatrix', 'vmatrix', 'Vmatrix', 'smallmatrix',
+  'array', 'cases', 'aligned', 'alignedat', 'gathered', 'split',
+])
+
+/** Subenvironments with no independent labels, counters or document structure. */
+export function safeMathEnv(name?: string) {
+  return name !== undefined && mathEnvs.has(name)
+}
 
 /** Pair delimiters once, without recursive descent even for incomplete, deeply nested input. */
 export function tokenize(source: string): Token[] {
@@ -67,6 +76,16 @@ export function skipSpace(tokens: Token[], i: number) {
   return i
 }
 
+/** Preserve the argument and command as separate ranges for source edits. */
+export function bracedArgument(tokens: Token[], i: number, allowStar = false) {
+  let arg = skipSpace(tokens, i + 1)
+  const star = allowStar && tokens[arg]?.value === '*'
+  if (star) arg = skipSpace(tokens, arg + 1)
+  const close = tokens[arg]?.close
+  if (tokens[arg]?.value !== '{' || close === undefined) return
+  return {arg, close, star, from: tokens[arg].end, to: tokens[close].start}
+}
+
 /** Return the next argument after a star, overlays and optional short titles/labels. */
 export function afterOptions(tokens: Token[], i: number) {
   i = skipSpace(tokens, i)
@@ -102,7 +121,7 @@ const wrappers = new Set([
 ])
 
 export function inlineCommand(value: string) {
-  return symbols.has(value) || wrappers.has(value) || ['\\\\', '\\newline', '\\linebreak'].includes(value)
+  return symbols.has(value) || wrappers.has(value) || ['\\\\', '\\newline', '\\linebreak', '\\ref', '\\eqref'].includes(value)
 }
 
 /** Plain-text projection, not macro expansion: unknown names and math expressions stay visible. */

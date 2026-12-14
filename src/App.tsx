@@ -153,6 +153,8 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
   }
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      // The formula root shortcut can consume Ctrl+R before this fallback.
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyR') {e.preventDefault(); return}
       if (e.isComposing || e.defaultPrevented || document.querySelector('dialog[open]') || busy) return
       if (e.key === 'Escape' && menu) {showMenu(false); return}
       const textBox = (e.target as Element)?.closest?.('input,textarea,select')

@@ -76,7 +76,7 @@ function bindWindow(win) {
   contents.on('will-navigate', event => event.preventDefault())
   contents.on('will-attach-webview', event => event.preventDefault())
   contents.on('before-input-event', (event, input) => {
-    if ((input.key === 'F5' && !input.shift) || ((input.control || input.meta) && input.key.toLowerCase() === 'r')) {
+    if (input.key === 'F5' && !input.shift) {
       event.preventDefault()
     }
   })

@@ -25,6 +25,15 @@ test('overlap is a conflict, not a guess, even with repeated text available', ()
   assert.throws(() => changeSuggestion(p, 'a', 'accepted'), /已变化/)
 })
 
+test('adding a package and changing an equation keeps an untouched comment between both edits', () => {
+  const source = '\\documentclass{article}\n\\begin{document}\nKeep the comment in its original paragraph.\n\\[a\\]\n\\end{document}'
+  const project = newProject('编号', {kind:'manuscript',source})
+  const start = source.indexOf('comment')
+  project.comments.push({id:'test',anchor:textAnchor(source,start,start+7),text:'保留',created:1,replies:[],resolved:false})
+  const next = updateContent(project, {kind:'manuscript',source:source.replace('\\begin','\\usepackage{amsmath}\n\\begin').replace('\\[a\\]','\\begin{equation}a\\tag{A}\\end{equation}')})
+  assert.ok(located(next.content,next.comments[0].anchor))
+})
+
 test('project round trip includes binary provenance, rejects unknown versions and external images', () => {
   const data = crypto.getRandomValues(new Uint8Array(60001))
   const p = {...sample(), original: {name: '稿件.docx', base64: toBase64(data)}}

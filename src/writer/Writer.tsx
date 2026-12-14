@@ -1,5 +1,6 @@
 import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
-import { Bold, BookOpen, ChevronDown, CodeXml, Columns2, FileCode2, Italic, MessageSquarePlus, PanelLeft, Sigma, Underline } from 'lucide-react'
+import { Bold, BookOpen, ChevronDown, CodeXml, Columns2, FileCode2, Hash, Italic, MessageSquarePlus, PanelLeft, Sigma, Underline } from 'lucide-react'
+import { numberUnnumbered, setEquationScope, type EquationSpec } from '../core/equations.ts'
 import type { Project } from '../core/project.ts'
 import { tokenize } from '../core/tex-text.ts'
 import type { Mode, ViewState } from '../core/workspace.ts'
@@ -7,6 +8,8 @@ import { IconButton } from '../ui.tsx'
 import { CodeEditor, type CodeHandle } from './CodeEditor.tsx'
 import type { PaperActions } from './Editable.tsx'
 import { FormulaDialog } from './FormulaDialog.tsx'
+import { nextLabel, NumberingDialog } from './Numbering.tsx'
+import { addReference, formulaChange, locateFormula, type FormulaTarget } from './equation-edits.ts'
 import { inlineFormulas } from './formula.ts'
 import { Paper } from './Paper.tsx'
 import { Nav } from './Nav.tsx'
@@ -44,17 +47,26 @@ const labels: Record<string,string> = {...headings, title: '文稿标题', autho
 
 export function Writer({ref, source, project, view, update, edit, sidebar, toggleSidebar, onComment, onThread, status,
   selectedThread, onPage, original, onZoom}: Props) {
-  const {lines, outline, slides} = useMemo(() => structure(source), [source])
+  const {lines, outline, slides, equations} = useMemo(() => structure(source), [source])
   const [page, setPage] = useState<'outline'|'files'|'search'>('outline')
   const [current, setCurrent] = useState(0)
-  const [formula, setFormula] = useState<{from: number; to: number; value: string; insert?: 'inline'|'paragraph'}>()
+  const [formula, setFormula] = useState<FormulaTarget>()
+  const [numbering, setNumbering] = useState(false)
   const container = useRef<HTMLDivElement>(null), editor = useRef<CodeHandle>(null)
   const {mode} = view
   const from = Math.min(view.from, source.length), to = Math.min(view.to, source.length)
-  const lineAt = (pos: number) => lines.find(line => line.start <= pos && pos <= line.end)
+  const lineAt = (pos: number) => lines.find(line => line.start <= pos && pos < line.end) ?? lines.find(line => line.end === pos)
   const active = lineAt(from) ?? lines[current] ?? lines[0]
   const target = () => from !== to || !active ? {from, to} : {from: active.from, to: active.to}
   const newline = lineBreak(source)
+  const auto = useMemo(() => {
+    if (!formula) return ''
+    if (formula.entry) return formula.entry.autoNumber
+    if (!formula.convert && formula.insert !== 'paragraph') return ''
+    const a = formula.convert?.start ?? formula.from, b = formula.convert?.end ?? formula.to
+    const preview = source.slice(0,a) + '\n\\begin{equation}x\\end{equation}\n' + source.slice(b)
+    return structure(preview).equations.entries.find(e => e.start === a+1)?.autoNumber ?? ''
+  },[source,formula])
   const jump = useRef<{a: number; b: number; focus: 'code'|'paper'|'none'} | undefined>(undefined)
 
   function select(a: number, b: number, area: 'code'|'paper') {
@@ -122,7 +134,17 @@ export function Writer({ref, source, project, view, update, edit, sidebar, toggl
   }
   const actions: PaperActions = {
     patch, select: (a, b) => select(a, b, 'paper'), inspect,
-    equation: (a, b) => setFormula({from: a, to: b, value: source.slice(a, b)}),
+    equation: (a, b) => {
+      const line = lineAt(a)
+      if (!line) return
+      if (line.kind === 'equation' && !line.equation?.editable) return inspect(line)
+      setFormula(locateFormula(line,a,b))
+    },
+    reference: (label,line) => {
+      const dest = equations.entries.find(e => e.label === label)
+      if (!dest || equations.refs.get(label) === '??') return inspect(line)
+      go(dest.from, dest.to)
+    },
     enter(line, a, b) {
       if ((line.kind === 'paragraph' && line.start === line.from) || line.kind === 'item') {
         const separator = line.kind === 'item' ? `${newline}\\item ` : newline.repeat(2)
@@ -167,26 +189,32 @@ export function Writer({ref, source, project, view, update, edit, sidebar, toggl
     }
     setFormula({from, to, value: source.slice(from, to), insert: standalone ? 'paragraph' : 'inline'})
   }
-  function applyFormula(tex: string, display: boolean) {
+  function applyFormula(tex: string, display: boolean, spec:EquationSpec) {
     if (!formula) return
-    const {from: a, to: b, value, insert} = formula
+    const {next,caret} = formulaChange(source,lineAt(formula.from)!,formula,tex,display,spec)
     setFormula(undefined)
-    if (!insert && tex === value) return
-    const content = tex.replace(/\r\n?|\n/g, newline)
-    if (!insert) {
-      const closing = source.startsWith('\\)', b) ? 2 : source[b] === '$' ? 1 : 0
-      return patch(a, b, content, '编辑公式', a + content.length + closing)
-    }
-    if (!display) {
-      // Adjacent dollar signs would turn two inline formulas into a display delimiter.
-      const adjacent = source[a - 1] === '$' || source[b] === '$'
-      return patch(a, b, adjacent ? `\\(${content}\\)` : `$${content}$`, '插入公式')
-    }
-    const line = lineAt(a)!
-    const before = a > line.from ? newline : ''
-    const after = b < line.to ? newline : newline.repeat(2) + emptyRun
-    const block = `${before}\\[${content}\\]`
-    patch(a, b, block + after, '插入公式', a + block.length + (b < line.to ? newline.length : 2 * newline.length))
+    patch(0,source.length,next,formula.insert ? '插入公式' : '编辑公式',caret)
+  }
+  function updateNumbering(next:string) {
+    if (next === source) return
+    const line = lineAt(from), updated = line && structure(next).lines[line.index]
+    const caret = updated && line ? Math.max(updated.from, Math.min(updated.to,updated.from+from-line.from)) : Math.min(next.length,from)
+    edit(next,'调整公式编号',caret,caret)
+  }
+  function numberAll() {
+    updateNumbering(numberUnnumbered(source,equations.entries))
+  }
+  function canReference() {
+    const line = lineAt(from)
+    if (!line || from !== to || !['paragraph','item','abstract','caption'].includes(line.kind) || from < line.from || from > line.to) return false
+    if (line.text === emptyRun) return true
+    const at = from-line.from, tokens = tokenize(line.text)
+    return !tokens.some((t,i) => {
+      if (at <= t.start) return false
+      if (t.value === '$' || t.value === '\\(') return t.close === undefined || at < tokens[t.close].end
+      if (/^\\(?:eqref|ref)$/.test(t.value)) return at < (tokens[tokens[i+1]?.close ?? i]?.end ?? t.end)
+      return t.value.startsWith('\\') && at < t.end
+    })
   }
   function format(cmd: 'textbf'|'textit'|'underline') {
     if (from === to) return status('请先选择要设置格式的文字。')
@@ -220,6 +248,7 @@ export function Writer({ref, source, project, view, update, edit, sidebar, toggl
           <IconButton icon={Underline} label="下划线 (Ctrl+U)" onClick={() => format('underline')}/>
           <div className="bar-divider"/>
           <IconButton icon={Sigma} className="insert-formula" label="插入公式" title="插入公式 (Alt+=)" aria-keyshortcuts="Alt+=" onClick={openFormula}><span>公式</span></IconButton>
+          <IconButton icon={Hash} className="insert-formula" label="公式编号与引用" onClick={() => setNumbering(true)}><span>编号</span></IconButton>
           <IconButton icon={MessageSquarePlus} label="添加批注 (Ctrl+Alt+M)" onClick={onComment}/>
           <IconButton icon={FileCode2} label="定位到源码" onClick={() => active && inspect(active)}/>
         </div>
@@ -233,6 +262,14 @@ export function Writer({ref, source, project, view, update, edit, sidebar, toggl
           onPage={(p, n, i) => {setCurrent(i); onPage(p, n)}} onZoom={onZoom} threads={project.comments} onThread={onThread} selectedThread={selectedThread}/>}
       </div>
     </div>
-    {formula && <FormulaDialog initial={formula.value} insert={formula.insert} close={() => setFormula(undefined)} apply={applyFormula}/>}
+    {formula && <FormulaDialog initial={formula.value} insert={formula.insert} entry={formula.entry} auto={auto} suggested={nextLabel(source)}
+      standalone={!!formula.convert || formula.insert === 'paragraph'} close={() => setFormula(undefined)} apply={applyFormula}/>}
+    {numbering && <NumberingDialog source={source} index={equations} close={() => setNumbering(false)} canReference={canReference()}
+      open={(e,modify) => {setNumbering(false); if (modify) actions.equation(e.from,e.to); else go(e.from,e.to)}}
+      changeScope={scope => updateNumbering(setEquationScope(source,scope))} numberAll={numberAll}
+      reference={(entry,wrapped) => {
+        const {next,caret} = addReference(source,lineAt(from)!,from,entry,nextLabel(source),wrapped)
+        setNumbering(false); patch(0,source.length,next,'插入公式引用',caret)
+      }}/>}
   </div>
 }
