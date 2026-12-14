@@ -1,0 +1,33 @@
+.modal.wide:has(.agent-dialog){width:min(1020px,95vw);max-height:94dvh}
+.agent-session,.agent-session span,.agent-session button,.agent-pair,.agent-line,.agent-bottom,.agent-job{display:flex;align-items:center;gap:9px}
+.agent-session{margin-left:auto;font-size:12px;gap:20px;color:#426a60}
+.agent-dialog{display:flex;flex-direction:column;gap:14px;line-height:1.55}
+.agent-dialog p,.agent-line span,.agent-info{color:#62747b;font-size:12px;overflow-wrap:anywhere}
+.agent-pair,.agent-note,.agent-job{padding:14px 16px;background:#f2f7f6;border:1px solid #e1ece8;border-radius:9px}
+.agent-pair div{flex:1}
+.agent-pair input{width:202px;font-family:Consolas,monospace}
+.agent-dialog input[type=checkbox]{margin:0 7px 0 0;accent-color:var(--teal);width:auto;vertical-align:middle}
+.agent-dialog select{background:white;border-radius:6px;border:1px solid #dce3e6;height:32px;padding:0 7px;max-width:100%}
+.agent-columns{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:24px}
+.agent-columns>section{display:flex;flex-direction:column;gap:9px;min-height:0}
+.agent-columns>section:first-child{border-right:1px solid var(--line);padding-right:20px}
+.agent-columns>section>label select,.agent-columns textarea{display:block;width:100%;margin-top:7px}
+.agent-line,.agent-bottom,.agent-job{justify-content:space-between}
+.agent-line>select:first-child{margin-right:auto}
+.agent-targets{overflow:auto;min-height:210px;max-height:41dvh;overscroll-behavior:contain}
+.agent-targets>label{display:flex;align-items:flex-start;padding:10px 9px;border-radius:7px;overflow-wrap:anywhere}
+.agent-targets>label:hover{background:#f4f6f7}
+.agent-targets>label:has(:checked){background:#ebf6f2}
+.agent-targets>label input{margin-top:3px!important}
+.agent-targets b{display:block;font-weight:500;font-size:12px;color:var(--teal);margin-bottom:3px}
+.agent-bottom{border-top:1px solid var(--line);padding-top:16px;gap:24px}
+.agent-info,.agent-note,.agent-job,.agent-payload{user-select:text;overflow-wrap:anywhere}
+.agent-info summary,.agent-dialog summary{cursor:pointer;color:var(--teal)}
+.agent-dialog pre{font:13px/1.7 var(--ui);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.agent-confirm h3{margin:0 0 9px}
+.agent-confirm p{margin:5px 0}
+.agent-payload{background:#f5f8f9;border:1px solid var(--line);border-radius:8px;margin:14px 0;padding:15px;max-height:43dvh;overflow:auto}
+.agent-dialog .agent-warn{color:#834d20;padding:9px 12px;background:#fff4e6;border-radius:6px}
+.agent-wait{min-height:180px;display:flex;align-items:center;justify-content:center;gap:10px;flex-direction:column;color:var(--teal);overflow-wrap:anywhere;text-align:center}
+.agent-job>div{min-width:0;max-height:110px;overflow:auto}
+.agent-note pre{max-height:35dvh;overflow:auto}

@@ -1,0 +1,4 @@
+- insert:
+    - id: margin-dsh-bridge
+      name: '@margin/dsh-bridge'
+      config: {}

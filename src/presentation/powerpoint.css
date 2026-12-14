@@ -1,0 +1,20 @@
+.modal.wide:has(.ppt-structure) {width:min(740px,94vw)}
+.ppt-structure {line-height:1.6;overflow-wrap:anywhere}
+.ppt-structure-heading {display:flex;align-items:center;gap:8px}
+.ppt-structure-heading span {margin-left:auto;color:var(--muted);font-size:12px}
+.ppt-structure-heading select {min-width:0;max-width:72%;border:1px solid var(--line);border-radius:6px;background:white;padding:5px 8px}
+.ppt-structure-body {max-height:54dvh;overflow:auto;margin:14px -4px 0;padding:0 4px}
+.ppt-structure-body section {border-top:1px solid var(--line);padding:13px 0}
+.ppt-structure-body h3 {font-size:14px;margin:0;color:var(--teal)}
+.ppt-structure-body p {color:#637179;margin:6px 0 0;font-size:12px}
+.ppt-structure-body dl,.ppt-structure-body ul {padding:0;list-style:none;margin:6px 0 0}
+.ppt-structure-body dl div,.ppt-structure-body li {display:grid;grid-template-columns:minmax(72px,18%) 1fr;gap:8px;padding:3px 0}
+.ppt-structure-body dt,.ppt-structure-body small {color:#68747e;font-size:12px}
+.ppt-structure-body dd {margin:0}
+.ppt-structure-body li {grid-template-columns:minmax(120px,34%) 1fr}
+.ppt-cache {margin-top:9px;border:1px solid var(--line);border-radius:7px;overflow:auto;max-height:240px}
+.ppt-cache table {border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:12px}
+.ppt-cache :is(td,th) {position:relative;text-align:right;padding:6px 10px;min-width:100px;border-bottom:1px solid var(--line);font-weight:400}
+.ppt-cache th:first-child {text-align:left}
+.ppt-cache thead th {position:sticky;top:0;z-index:1;background:#f1f5f6;font-weight:600}
+.ppt-cache td i {position:absolute;left:0;top:4px;bottom:4px;opacity:.13;border-radius:0 3px 3px 0}

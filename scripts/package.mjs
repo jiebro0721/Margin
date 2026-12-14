@@ -5,6 +5,7 @@ import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node
 import { basename, join, resolve } from 'node:path'
 import { packager } from '@electron/packager'
 import { Resvg } from '@resvg/resvg-js'
+import { models } from './ocr-models.mjs'
 
 // PNG-compressed ICO entries, all rendered from the same mark as the editor.
 function windowsIcon(svg) {
@@ -59,9 +60,11 @@ const out = await mkdtemp(resolve('release/build-'))
 const dir = join(work, 'app')
 // Never point Packager at a working tree containing drafts, test profiles or .git.
 await mkdir(join(dir, 'desktop'), {recursive:true})
-for (const file of ['main.cjs', 'preload.cjs', 'files.cjs', 'resources.cjs']) {
+for (const file of ['main.cjs', 'preload.cjs', 'files.cjs', 'resources.cjs','tex-files.cjs','tex-engine.cjs','ocr.cjs','bridge.cjs']) {
   await copyFile(join('desktop', file), join(dir, 'desktop', file))
 }
+await mkdir(join(dir,'bridge'))
+await copyFile('bridge/ipc.cjs',join(dir,'bridge/ipc.cjs'))
 await cp('dist', join(dir, 'dist'), {recursive:true})
 await writeFile(join(dir, 'package.json'), JSON.stringify({name, productName:'Margin', version, description, author, license, main}))
 const icon = join(work, 'margin.ico')
@@ -71,6 +74,21 @@ const [folder] = await packager({
   electronVersion:pkg.devDependencies.electron, appVersion:version, win32metadata:{CompanyName:author},
 })
 await copyFile('LICENSE', join(folder, 'LICENSE-Margin.txt'))
+await models(join(folder,'resources','tessdata'))
+const plugin=join(folder,'Margin-DSH')
+await mkdir(join(plugin,'locale'),{recursive:true})
+for (const file of ['package.json','index.js','tools.js','skills.js','supervisor-lock.json','ipc.cjs','cordis.patch.yml','icon.svg','locale/en.json','locale/zh.json','README.md']) {
+  await copyFile(join('bridge',file),join(plugin,file))
+}
+await copyFile('LICENSE',join(plugin,'LICENSE'))
+const guide = (await readFile('README.md','utf8')).replace('(bridge/README.md)','(Margin-DSH/README.md)').replace('(LICENSE)','(LICENSE-Margin.txt)')
+await mkdir(join(folder,'docs'))
+for (const [,file] of guide.matchAll(/\(docs\/([\w-]+\.png)\)/g)) {
+  await copyFile(join('docs',file),join(folder,'docs',file))
+}
+await mkdir(join(folder,'examples'))
+await copyFile('examples/equation-numbering.tex',join(folder,'examples/equation-numbering.tex'))
+await writeFile(join(folder,'README.md'),guide)
 await writeFile(join(folder, 'THIRD-PARTY-NOTICES.txt'), await notices())
 const archive = join(out, `Margin-${version}-win-x64.zip`)
 // Windows 10/11 supply bsdtar. Keep each build separate, including its checksum.

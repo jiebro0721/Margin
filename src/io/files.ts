@@ -43,6 +43,7 @@ export async function importFile({name, data, handle, digest}: DesktopDocument) 
 }
 
 export async function writeFile(name: string, data: Uint8Array, existing?: DesktopFile): Promise<DesktopFile | null> {
+  if (window.margin && /\.(?:zip|pdf)$/i.test(name)) return window.margin.saveBuild({name,data})
   if (window.margin) return window.margin.save({name, data, handle: existing?.handle, digest: existing?.digest})
   const url = URL.createObjectURL(new Blob([new Uint8Array(data)], {type: 'application/octet-stream'}))
   const a = document.createElement('a')

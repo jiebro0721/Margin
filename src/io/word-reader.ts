@@ -1,18 +1,19 @@
-import { escapeTex, plainTex } from '../core/tex.ts'
+import { escapeTex } from '../core/tex.ts'
 import { safeMathEnv, tokenize } from '../core/tex-text.ts'
-import { readOffice, xml } from './ooxml.ts'
+import { attr, child, children, enabled, wordDocument } from '../word/xml.ts'
+import { wordStyles } from '../word/styles.ts'
+import { texAccents } from '../word/accents.ts'
+import { tableGrid } from '../word/table.ts'
+import { literal, patchRuns, runStyles, setText, type Mutation, type TextRegion } from '../word/patch.ts'
+import { xml } from './ooxml.ts'
 
 interface TextRange { from: number; to: number; node: Element; display?: boolean }
-interface Line { text: string; ranges?: TextRange[] }
-
-const children = (node: Element, name: string) => [...node.children].filter(el => el.localName === name)
-const child = (node: Element | undefined, name: string) => node && [...node.children].find(el => el.localName === name)
-const attr = (el: Element | undefined, name = 'val') => el?.getAttributeNS(el.namespaceURI, name) ?? el?.getAttribute(name) ?? ''
-const enabled = (el: Element | undefined) => el && !/^(?:0|off|none|false)$/i.test(attr(el))
+interface Line { text: string; ranges?: TextRange[]; region?: TextRegion; cells?: Line[] }
 
 function wrap(line: Line, before: string, after = ''): Line {
   return {
     text: before + line.text + after,
+    region: line.region && {...line.region, from: line.region.from + before.length, to: line.region.to + before.length},
     ranges: line.ranges?.map(r => ({...r, from: r.from + before.length, to: r.to + before.length})),
   }
 }
@@ -98,7 +99,16 @@ function mathText(el: Element, display: boolean, depth = 0): string {
     }
     case 'bar': {
       const pos = attr(child(child(el, 'barPr'), 'pos'))
-      return `\\${pos === 'top' ? 'bar' : 'underline'}{${arg('e')}}`
+      const body=arg('e')
+      const top=/^(?:[a-zA-Z0-9]|\\[A-Za-z]+)$/.test(body)?'bar':'overline'
+      return `\\${pos === 'top' ? top : 'underline'}{${body}}`
+    }
+    case 'acc': {
+      const chr=child(child(el,'accPr'),'chr')
+      const command=chr?texAccents.get(attr(chr)):'hat'
+      if(!command) throw new Error('不支持的数学修饰符。')
+      const body=arg('e')
+      return `\\${command==='vec' && /^[a-zA-Z]{2,}$/.test(body)?'overrightarrow':command}{${body}}`
     }
     case 'limLow': {
       if (arg('e') !== 'lim') throw new Error('不支持的极限结构。')
@@ -153,6 +163,13 @@ function mathText(el: Element, display: boolean, depth = 0): string {
   }
 }
 
+export function wordMathExpression(el: Element, display: boolean) {
+  if ((el.textContent?.length ?? 0) > 8192) throw new Error('Word 公式过长。')
+  const expr = mathText(el, display).trim()
+  if (!expr || expr.length > 8192) throw new Error('Word 公式为空或过长。')
+  return expr
+}
+
 function formula(el: Element, warnings: Set<string>, display: boolean, preceding = '', ranges?: TextRange[]): string {
   if (el.localName === 'oMathPara') {
     const equations = children(el, 'oMath')
@@ -163,9 +180,7 @@ function formula(el: Element, warnings: Set<string>, display: boolean, preceding
     }
   }
   try {
-    if ((el.textContent?.length ?? 0) > 8192) throw new Error('Word 公式过长。')
-    const expr = mathText(el, display).trim()
-    if (!expr || expr.length > 8192) throw new Error('Word 公式为空或过长。')
+    const expr = wordMathExpression(el, display)
     warnings.add('Word 公式已转换为可编辑的 LaTeX，字体、间距与布局请对照原件核对。')
     const [left, right] = display ? ['\\[', '\\]'] : preceding.endsWith('$') ? ['\\(', '\\)'] : ['$', '$']
     const from = preceding.length + left.length
@@ -177,11 +192,6 @@ function formula(el: Element, warnings: Set<string>, display: boolean, preceding
     const excerpt = text.length > 256 ? `${text.slice(0, 256)}…` : text
     return `【Word 公式请查看原件${excerpt ? `：${escapeTex(excerpt)}` : ''}】`
   }
-}
-
-function runStyles(props?: Element) {
-  return [['b', 'textbf'], ['i', 'textit'], ['u', 'underline']]
-    .filter(([prop]) => enabled(child(props, prop))).map(([, style]) => `\\${style}{`)
 }
 
 function runText(el?: Element) {
@@ -266,7 +276,17 @@ function equationLayout(p: Element) {
   return {math, name, tag, star, seq}
 }
 
-function wordEquations(body: Element, parts: Record<string, Uint8Array>, warnings: Set<string>) {
+type ParagraphStyle = ReturnType<typeof wordStyles>['paragraphStyle']
+
+// Word can replace Heading1 with a localized ID such as "1" when saving.
+// Count exactly the headings that the body importer will emit as sections.
+function headingInfo({name, id, outline}: ReturnType<ParagraphStyle>) {
+  const style = (name || id).replace(/\s/g, '').toLowerCase()
+  const level = Number(/^(?:heading|标题)([1-9])$/.exec(style)?.[1]) || (/^[0-8]$/.test(outline) ? +outline + 1 : 0)
+  return {style, level}
+}
+
+function wordEquations(body: Element, parts: Record<string, Uint8Array>, warnings: Set<string>, paragraphStyle: ParagraphStyle) {
   const labels = new Map<string, string>()
   const refs = new Map<string, string>()
   const displays = new Map<Element, Line>()
@@ -284,14 +304,14 @@ function wordEquations(body: Element, parts: Record<string, Uint8Array>, warning
   const styles = new Map([['MarginChapter', 'chapter'], ['MarginChapterStar', 'chapter*'], ['MarginSectionStar', 'section*']])
   for (const p of children(body, 'p')) {
     if (scope) {
-      const id = attr(child(child(p, 'pPr'), 'pStyle'))
-      const command = styles.get(id)
+      const paragraph = paragraphStyle(child(p, 'pPr'))
+      const command = styles.get(paragraph.id) ?? styles.get(paragraph.name)
       if (command) headings.set(p, command)
       if (command === 'chapter') {
         chapter++
         section = 0
         next = 1
-      } else if (id === 'Heading1') {
+      } else if (!command && headingInfo(paragraph).level === 1) {
         section++
         if (scope !== 'chapter') next = 1
       }
@@ -339,12 +359,20 @@ function paragraphContent(p: Element, refs: Map<string, string>) {
   return content
 }
 
+const anchors = new Set(['pPr', 'proofErr', 'bookmarkStart', 'bookmarkEnd', 'commentRangeStart', 'commentRangeEnd'])
+
+function ordinaryRun(el: Element) {
+  const props = child(el, 'rPr')
+  return el.localName === 'r' && !enabled(child(props, 'vanish')) && !child(props, 'rPrChange') && !!child(el, 't') &&
+    [...el.children].every(x => x.localName === 'rPr' || x.localName === 't' && !x.children.length && !/[\r\n]/.test(x.textContent ?? ''))
+}
+
 function paragraph(p: Element, warnings: Set<string>, refs: Map<string, string>): Line {
   let text = ''
   const ranges: TextRange[] = []
   const content = paragraphContent(p, refs)
-  const simple = content.every(c => typeof c === 'string' || c.localName === 'pPr' || c.localName === 'oMath' || c.localName === 'oMathPara' || (c.localName === 'r' &&
-    [...c.children].every(x => x.localName === 'rPr' || x.localName === 't')))
+  const simple = content.every(c => typeof c === 'string' || anchors.has(c.localName) || c.localName === 'oMath' || c.localName === 'oMathPara' || (c.localName === 'r' &&
+    [...c.children].every(x => ['rPr', 't', 'drawing', 'pict', 'br', 'cr', 'tab', 'lastRenderedPageBreak'].includes(x.localName))))
   const mathOnly = content.every(c => typeof c !== 'string' && (c.localName === 'pPr' || c.localName === 'oMath' ||
     (c.localName === 'r' && !c.textContent?.trim())))
   const visit = (el: Element, depth: number) => {
@@ -354,16 +382,18 @@ function paragraph(p: Element, warnings: Set<string>, refs: Map<string, string>)
       case 'r': {
         const props = child(el, 'rPr')
         if (enabled(child(props, 'vanish'))) return
-        const styles = runStyles(props)
+        const styles = runStyles(props), before = text.length
         text += styles.join('')
+        const start = text.length
         nested()
-        text += '}'.repeat(styles.length)
+        if (text.length === start) text = text.slice(0, before)
+        else text += '}'.repeat(styles.length)
         return
       }
       case 't': {
         const from = text.length
         text += escapeTex(el.textContent ?? '').replace(/\r?\n/g, '\\\\ ')
-        if (simple && from < text.length) ranges.push({ node: el, from, to: text.length })
+        if (simple && from < text.length && !el.children.length) ranges.push({ node: el, from, to: text.length })
         return
       }
       case 'br': case 'cr': text += attr(el, 'type') === 'page' ? '\\newpage ' : '\\\\ '; return
@@ -391,66 +421,56 @@ function paragraph(p: Element, warnings: Set<string>, refs: Map<string, string>)
     if (typeof el === 'string') text += el
     else visit(el, 0)
   }
-  return { text, ranges }
+  const ordinary = content.every(c => typeof c !== 'string' && (anchors.has(c.localName) || ordinaryRun(c)))
+  return {text, ranges, region: ordinary ? {from: 0, to: text.length, paragraph: p} : undefined}
 }
 
-function table(el: Element, warnings: Set<string>, refs: Map<string, string>): string {
-  warnings.add('表格按行列提取；合并单元格、内嵌表格与边框样式请对照原件核对。')
-  const rows = children(el, 'tr').map(row => children(row, 'tc').map(cell =>
-    children(cell, 'p').map(p => paragraph(p, warnings, refs).text.replaceAll('\\\\ ', ' ')).join(' ')))
-  const columns = rows.reduce((n, row) => Math.max(n, row.length), 0)
-  if (!columns) return ''
-  if (columns > 128 || columns * rows.length > 50000) throw new Error('Word 表格过大。')
-  return [`\\begin{tabular}{${'l'.repeat(columns)}}`, ...rows.map(row => {
-    while (row.length < columns) row.push('')
-    return `${row.join(' & ')} \\\\`
-  }), '\\end{tabular}'].join('\n')
+function table(el: Element, warnings: Set<string>, refs: Map<string, string>): Line[] {
+  warnings.add('正文表格按网格提取，合并区以空格占位。内嵌表格和边框样式请对照原件核对。')
+  const {rows, columns} = tableGrid(el, warnings)
+  if (!columns) return []
+  const result: Line[] = [{text: `\\begin{tabular}{${'l'.repeat(columns)}}`}]
+  for (const row of rows) {
+    const cells: Line[] = Array.from({length: columns}, () => ({text: ''}))
+    for (const {node, col} of row.cells) {
+      const paragraphs = children(node, 'p').map(p => paragraph(p, warnings, refs))
+      const text = paragraphs.map(line => line.text.replaceAll('\\\\ ', ' ')).join(' ')
+      if (paragraphs.length === 1 && text === paragraphs[0].text && !child(node, 'tbl')) cells[col] = paragraphs[0]
+      else cells[col] = {text}
+    }
+    result.push({text: `${cells.map(cell => cell.text).join(' & ')} \\\\`, cells})
+  }
+  result.push({text: '\\end{tabular}'})
+  return result
 }
 
-function wordStyles(parts: Record<string, Uint8Array>) {
-  const styles = new Map<string, { name: string; num?: Element; outline: string }>()
-  if (parts['word/styles.xml']) {
-    for (const el of children(xml(parts['word/styles.xml']).documentElement, 'style')) {
-      const props = child(el, 'pPr')
-      styles.set(attr(el, 'styleId'), {
-        name: attr(child(el, 'name')), num: child(props, 'numPr'), outline: attr(child(props, 'outlineLvl')),
-      })
-    }
-  }
-  const numbers = new Map<string, string>()
-  const formats = new Map<string, string>()
-  if (parts['word/numbering.xml']) {
-    const root = xml(parts['word/numbering.xml']).documentElement
-    for (const el of children(root, 'num')) numbers.set(attr(el, 'numId'), attr(child(el, 'abstractNumId')))
-    for (const el of children(root, 'abstractNum')) {
-      for (const level of children(el, 'lvl')) {
-        formats.set(`${attr(el, 'abstractNumId')}:${attr(level, 'ilvl')}`, attr(child(level, 'numFmt')))
-      }
-    }
-  }
-  return { styles, numbers, formats }
+function hasActiveFields(doc: Document) {
+  const external = /\b(?:DDE(?:AUTO)?|INCLUDETEXT|INCLUDEPICTURE|LINK)\b/i
+  if (doc.getElementsByTagNameNS('*', 'altChunk').length || doc.getElementsByTagNameNS('*', 'object').length) return true
+  for (const field of doc.getElementsByTagNameNS('*', 'fldSimple')) if (external.test(attr(field, 'instr'))) return true
+  // Word may split a single instruction across several runs. Treat the cached result as
+  // inert text, and avoid carrying the instruction itself into a newly exported package.
+  const instructions = [...doc.getElementsByTagNameNS('*', 'instrText')].map(el => el.textContent ?? '')
+  return instructions.some(value => external.test(value)) || external.test(instructions.join(''))
 }
 
 export function readWord(data: Uint8Array) {
-  const parts = readOffice(data)
-  if (!parts['word/document.xml']) throw new Error('未找到 Word 正文，请选择有效的 DOCX 文件。')
-  const doc = xml(parts['word/document.xml'])
-  const body = child(doc.documentElement, 'body')
-  if (!body || doc.documentElement.localName !== 'document') throw new Error('Word 正文结构无效。')
+  const { parts, doc, body } = wordDocument(data)
   const warnings = new Set<string>()
   const files = Object.keys(parts)
-  if (files.some(file => /^word\/(?:header|footer|comments|footnotes|endnotes).*\.xml$/i.test(file) &&
-     xml(parts[file]).getElementsByTagNameNS('*', 't').length)) {
-    warnings.add('页眉、页脚、脚注、尾注和批注不合并到正文，请在原件中查看。')
+  let active = hasActiveFields(doc)
+  for (const file of files) {
+    if (!/^word\/(?:header|footer|comments|footnotes|endnotes).*\.xml$/i.test(file)) continue
+    const story = xml(parts[file])
+    if (story.getElementsByTagNameNS('*', 't').length) warnings.add('页眉、页脚、脚注、尾注和批注不合并到正文，请在原件中查看。')
+    active ||= hasActiveFields(story)
   }
-  const active = files.some(file => /(?:vbaProject|activeX\/|embeddings\/|_xmlsignatures\/)/i.test(file) ||
+  active ||= files.some(file => /(?:vbaProject|activeX\/|embeddings\/|_xmlsignatures\/)/i.test(file) ||
     (file.endsWith('.rels') && [...xml(parts[file]).documentElement.children].some(el =>
-      el.getAttribute('TargetMode')?.toLowerCase() === 'external' && !el.getAttribute('Type')?.endsWith('/hyperlink')))) ||
-    !!doc.getElementsByTagNameNS('*', 'altChunk').length ||
-    [...doc.getElementsByTagNameNS('*', 'instrText')].some(el => /\b(?:DDE(?:AUTO)?|INCLUDETEXT|INCLUDEPICTURE|LINK)\b/i.test(el.textContent ?? ''))
+      el.getAttribute('TargetMode')?.trim().toLowerCase() === 'external' && !el.getAttribute('Type')?.endsWith('/hyperlink'))))
   if (active) warnings.add('文件包含嵌入内容、外部依赖或签名；不执行这些内容，导出时将重建文档。')
-  const { styles, numbers, formats } = wordStyles(parts)
-  const {displays, refs, scope, headings} = wordEquations(body, parts, warnings)
+  const { paragraphStyle, numbering } = wordStyles(parts)
+  const {displays, refs, scope, headings} = wordEquations(body, parts, warnings, paragraphStyle)
   const head: Line[] = [{ text: scope.startsWith('chapter') ? '\\documentclass{ctexbook}' : '\\documentclass{ctexart}' }, { text: '\\usepackage{amsmath}' }]
   if (scope.endsWith('section')) head.push({text: '\\numberwithin{equation}{section}'})
   const lines: Line[] = []
@@ -469,7 +489,7 @@ export function readWord(data: Uint8Array) {
       }
       if (el.localName === 'tbl') {
         endList()
-        for (const text of table(el, warnings, refs).split('\n')) lines.push({ text })
+        for (const line of table(el, warnings, refs)) lines.push(line)
         lines.push({ text: '' })
         continue
       }
@@ -483,20 +503,17 @@ export function readWord(data: Uint8Array) {
       let line = displays.get(el) ?? paragraph(el, warnings, refs)
       if (!line.text.trim()) continue
       const props = child(el, 'pPr')
-      const id = attr(child(props, 'pStyle'))
-      const definition = styles.get(id)
-      const style = (definition?.name || id).replace(/\s/g, '').toLowerCase()
-      const outline = attr(child(props, 'outlineLvl')) || definition?.outline || ''
-      const level = /^(?:heading|标题)([1-9])$/.exec(style)?.[1] || (/^[0-8]$/.test(outline) ? +outline + 1 : 0)
-      const num = child(props, 'numPr') ?? definition?.num
+      const paragraphFormat = paragraphStyle(props)
+      const { num, pageBreakBefore } = paragraphFormat
+      const {style, level} = headingInfo(paragraphFormat)
       const numId = attr(child(num, 'numId'))
-      if (lines.length && enabled(child(props, 'pageBreakBefore'))) {
+      if (lines.length && pageBreakBefore) {
         endList()
         lines.push({ text: '\\newpage' })
       }
       if (!level && numId && numId !== '0') {
         const index = attr(child(num, 'ilvl')) || '0'
-        const format = formats.get(`${numbers.get(numId)}:${index}`)
+        const { format } = numbering(numId, index)
         const next = format && format !== 'bullet' ? 'enumerate' : 'itemize'
         if (index !== '0') warnings.add('多级列表已展开为单级，编号与缩进请核对。')
         if (list !== next || listId !== numId) {
@@ -532,39 +549,55 @@ export function readWord(data: Uint8Array) {
   return { source: all.map(l => l.text).join('\n'), lines: all, warnings: [...warnings], active, parts, doc }
 }
 
-/** Replace at most one known text run or math object per line, preserving all other package parts. */
+/** Prepare an all-or-nothing patch. The source describes only the editable projection of
+ * the original DOM, so require an exact match for all structural text and delimiters. */
 export async function patchWord(word: ReturnType<typeof readWord>, source: string): Promise<boolean> {
   const lines = source.split('\n')
-  if (lines.length !== word.lines.length) return false
+  if (word.active || lines.length !== word.lines.length) return false
+  const mutations: Mutation[] = []
   const math: {node: Element; expr: string; display: boolean}[] = []
-  for (const [i, line] of word.lines.entries()) {
-    const edited = lines[i]
-    if (edited === line.text) continue
+  function plan(line: Line, edited: string, cell = false): boolean {
+    if (edited === line.text) return true
+    if (line.cells) {
+      if (!edited.endsWith(' \\\\')) return false
+      const values = edited.slice(0, -3).split(' & ')
+      return values.length === line.cells.length && line.cells.every((cell, i) => plan(cell, values[i], true))
+    }
+    if (cell && !edited && line.region) {
+      for (const r of children(line.region.paragraph, 'r')) {
+        for (const t of children(r, 't')) mutations.push(() => setText(t, ''))
+      }
+      return true
+    }
     let start = 0, end = line.text.length, to = edited.length
     while (start < end && line.text[start] === edited[start]) start++
     while (end > start && to > start && line.text[end - 1] === edited[to - 1]) { end--; to-- }
     const range = line.ranges?.find(r => r.from <= start && r.to >= end)
-    if (!range) return false
-    const payload = edited.slice(range.from, range.to + edited.length - line.text.length)
-    if (range.display !== undefined) {
+    const payload = range ? edited.slice(range.from, range.to + edited.length - line.text.length) : ''
+    if (range?.display !== undefined) {
       if (!payload.trim() || payload.length > 8192 || tokenize(payload).some(t =>
         t.value.startsWith('%') || ['$', '$$', '\\[', '\\]', '\\(', '\\)', '\\tag', '\\label', '\\notag', '\\nonumber'].includes(t.value) ||
         (t.value === '\\begin' || t.value === '\\end') && !safeMathEnv(t.env))) return false
       math.push({node: range.node, expr: payload, display: range.display})
-      continue
+      return true
     }
-    // Only decode escaped words: plainTex on the whole run would strip spaces between styled runs.
-    const value = payload.includes('\\') ? payload.replace(/\S+/g, plainTex) : payload
-    if (!value || escapeTex(value) !== payload || /[\x00-\x1f]/.test(value)) return false
-    range.node.textContent = value
-    range.node.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve')
+    const value = range && literal(payload)
+    if (range && value) {
+      mutations.push(() => setText(range.node, value))
+      return true
+    }
+    const region = line.region
+    if (!region || start < region.from || end > region.to) return false
+    return patchRuns(region, edited.slice(region.from, region.to + edited.length - line.text.length), mutations)
   }
+  for (const [i, line] of word.lines.entries()) if (!plan(line, lines[i])) return false
   if (math.length) {
     const { buildEquations } = await import('./word-writer.ts')
     const replacements = await buildEquations(math)
     if (!replacements || replacements.some((el, i) => el.namespaceURI !== math[i].node.namespaceURI)) return false
-    replacements.forEach((el, i) => math[i].node.replaceWith(word.doc.importNode(el, true)))
+    replacements.forEach((el, i) => mutations.push(() => math[i].node.replaceWith(word.doc.importNode(el, true))))
   }
+  for (const apply of mutations) apply()
   word.parts['word/document.xml'] = new TextEncoder().encode(new XMLSerializer().serializeToString(word.doc))
   return true
 }

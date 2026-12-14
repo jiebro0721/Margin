@@ -109,6 +109,23 @@ test('exports only replace unmodified copies made in the current window, not dro
   assert.equal(await readFile(copy, 'utf8'), 'manual edit')
 })
 
+test('compiled PDF and source ZIP require matching signatures and protect existing files', async t => {
+  const {dir, pick, io} = await fixture(t)
+  for (const [name, signature] of [['论文.pdf', '%PDF-1.7'], ['工程.zip', 'PK\x03\x04']]) {
+    const data = bytes(signature)
+    assert.equal(await io.saveBuild({name, data}), null)
+    const path = pick.save = join(dir, name)
+    await assert.rejects(io.saveBuild({name, data: bytes('wrong format')}), /PDF 或 ZIP/)
+    assert.deepEqual(await io.saveBuild({name, data}), {name})
+    assert.equal(await readFile(path, 'utf8'), signature)
+    await writeFile(path, 'external edit')
+    await assert.rejects(io.saveBuild({name, data}), /新文件名/)
+    assert.equal(await readFile(path, 'utf8'), 'external edit')
+    pick.save = null
+  }
+  await assert.rejects(io.saveBuild({name:'工程.tex',data:bytes('%PDF-1.7')}))
+})
+
 test('cancels, invalid names, unsupported extensions, size limits and native errors fail safely', async t => {
   const {dir, io, pick} = await fixture(t, {printToPDF: () => assert.fail('cancel must not print')})
   const data = bytes('test')

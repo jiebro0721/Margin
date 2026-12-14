@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { BookOpen, Check, CheckCheck, ChevronDown, CircleAlert, CopyPlus, Download, FileCode2, FilePlus2, FileText, Focus, FolderOpen, History, Keyboard, Maximize2, MessageSquareText, Minus, PanelLeft, PencilLine, Plus, Presentation, Redo2, Save, ScanEye, Undo2, X } from 'lucide-react'
 import { Writer, type WriterHandle } from './writer/Writer.tsx'
@@ -11,10 +11,20 @@ import { encodeProject, located, newProject, textAnchor, updateContent, type Anc
 import { backupWorkspace, commit, openTab, travel, type Tab, type ViewState, type Workspace } from './core/workspace.ts'
 import { deriveDeck, isBeamer, parseTex, plainTex } from './core/tex.ts'
 import { cleanName, fileTypes, importFile, readLocal, writeFile } from './io/files.ts'
+import { Blocks, Files, FolderTree, PanelTop, Play, Workflow } from 'lucide-react'
+import { fromBase64 } from './core/project.ts'
+import type { CompilationCache } from './tex/Compilation.tsx'
+
+const Compilation=lazy(()=>import('./tex/Compilation.tsx').then(m=>({default:m.Compilation})))
+const TemplateDialog=lazy(()=>import('./tex/TemplateDialog.tsx').then(m=>({default:m.TemplateDialog})))
+const PdfProof=lazy(()=>import('./proof/PdfProof.tsx').then(m=>({default:m.PdfProof})))
+const PowerPointDetails=lazy(()=>import('./presentation/PowerPointDetails.tsx').then(m=>({default:m.PowerPointDetails})))
+const Studio=lazy(()=>import('./studio/Studio.tsx').then(m=>({default:m.Studio})))
+const AgentDialog=lazy(()=>import('./session/AgentDialog.tsx').then(m=>({default:m.AgentDialog})))
 
 const dirty = (tab: Tab) => tab.project !== tab.saved
 const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-type Modal = 'new'|'rename'|'export'|'close'|'warnings'|'derive'|'keys'
+type Modal = 'new'|'rename'|'export'|'close'|'warnings'|'derive'|'keys'|'compile'|'openTex'|'template'|'reuse'|'proof'|'details'|'studio'|'agent'
 type Backup = 'working'|'ready'|'error'
 const keyHelp = [['新建','Ctrl N'], ['打开','Ctrl O'], ['保存工程','Ctrl S'], ['另存为','Ctrl Shift S'], ['导出','Ctrl Shift E'], ['查找与替换','Ctrl F'], ['添加批注','Ctrl Alt M'], ['撤销 / 重做','Ctrl Z / Ctrl Y'], ['专注模式','Ctrl Shift F']]
 
@@ -30,6 +40,11 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
   const [name, rename] = useState(''), [draft, annotate] = useState<Anchor>(), [selected, setSelected] = useState<string>()
   const [printing, print] = useState(false), [stats, pages] = useState([1,1])
   const [drag, setDrag] = useState(false)
+  const [build,remember]=useState<CompilationCache>(), [skill,chooseSkill]=useState<string>(), [candidate,offer]=useState<unknown>()
+  const [agentTab,setAgentTab]=useState<string>()
+  const original=useMemo(()=>project.original && (modal==='proof'||modal==='details') ? fromBase64(project.original.base64):undefined,[project.original,modal])
+  const hasPdf=content.kind==='manuscript' && /\.pdf$/i.test(project.original?.name??'')
+  const hasPpt=!!deck && /\.pptx$/i.test(project.original?.name??'')
   const openInput = useRef<HTMLInputElement>(null), menuRef = useRef<HTMLDivElement>(null), writer = useRef<WriterHandle>(null)
   const saving = useRef(false)
   const count = project.comments.filter(t => !t.resolved).length
@@ -73,10 +88,15 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
     updateTab(t => ({...t, view: {...t.view, ...v}}))
   }
   function saveEdit(p: Project, label: string) {updateTab(t => commit(t, p, label))}
+  function reviewEdit(p:Project,label:string) {
+    const next={...workspace,tabs:tabs.map(t=>t===tab?commit(t,p,label):t)}
+    setWorkspace(next)
+    return backupWorkspace(next)
+  }
   function history(dir: 'undo'|'redo', n = 1) {updateTab(t => travel(t, dir, n))}
   function zoom(value: number) {update({zoom: Math.min(2, Math.max(0.5, Math.round(value * 10) / 10))})}
   function resetPage(next: Tab) {
-    annotate(undefined); setSelected(undefined); setModal(undefined); showMenu(false); side(true)
+    annotate(undefined); setSelected(undefined); setModal(undefined); showMenu(false); side(true);setAgentTab(undefined)
     showPanel(next.project.original?.name.toLowerCase().endsWith('.pdf') ? 'original' :
       next.view.mode !== 'split' && next.project.comments.length && window.innerWidth >= 1240 ? 'comments' : undefined)
   }
@@ -90,6 +110,7 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
     if (next.project.warnings.length) setModal('warnings')
   }
   function closeTab() {
+    if (build?.tab===tab.key) remember(undefined)
     const remaining = tabs.filter(t => t.key !== tab.key)
     if (!remaining.length) remaining.push(openTab(newProject('未命名文稿', {kind: 'manuscript', source: blankSource}), undefined, true))
     const next = remaining[Math.min(remaining.length - 1, tabs.indexOf(tab))]
@@ -98,6 +119,9 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
   function focus() {const expand = !sidebar && !panel; side(expand); showPanel(undefined)}
   function toggle(name: Panel) {showPanel(panel === name ? undefined : name); annotate(undefined)}
   function launch(m: Modal) {showMenu(false); setModal(m); if (m === 'rename') rename(project.title)}
+  function session(name?:string) {setAgentTab(tab.key);chooseSkill(name);launch('agent')}
+  function studio(recipe?:unknown) {offer(recipe);launch('studio')}
+  function inspectOriginal() {if (hasPdf) launch('proof');else if (hasPpt) launch('details')}
   function addComment() {
     let a: Anchor
     if (content.kind === 'manuscript') {
@@ -167,7 +191,8 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
       const key = e.key.toLowerCase()
       if (textBox && !['s','o','n'].includes(key)) return
       if (e.altKey && key !== 'm') return
-      if (key === 's') void save(e.shiftKey)
+      if (key === 'enter' && e.shiftKey && !deck) launch('compile')
+      else if (key === 's') void save(e.shiftKey)
       else if (key === 'n') launch('new')
       else if (key === 'o') void open()
       else if (key === 'p' || key === 'e' && e.shiftKey) launch('export')
@@ -194,13 +219,20 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
           <button className="brand" aria-expanded={menu} aria-label="文件菜单" onClick={() => showMenu(!menu)}><img src="./margin.svg" alt=""/>Margin<ChevronDown size={13}/></button>
           {menu && <div className="file-menu" onClick={() => showMenu(false)}>
             <MenuItem icon={FilePlus2} shortcut="Ctrl N" onClick={() => launch('new')}>新建</MenuItem>
-            <MenuItem icon={FolderOpen} shortcut="Ctrl O" onClick={() => void open()}>打开或导入…</MenuItem><hr/>
+            <MenuItem icon={FolderOpen} shortcut="Ctrl O" onClick={() => void open()}>打开或导入…</MenuItem>
+            <MenuItem icon={FolderTree} onClick={()=>launch('openTex')}>打开 LaTeX 工程</MenuItem>
+            {!deck && <MenuItem icon={Files} onClick={()=>launch('reuse')}>用当前文稿新建</MenuItem>}<hr/>
             <MenuItem icon={Save} shortcut="Ctrl S" onClick={() => void save()}>保存工程</MenuItem>
             <MenuItem icon={CopyPlus} shortcut="Ctrl ⇧ S" onClick={() => void save(true)}>另存为…</MenuItem>
             <MenuItem icon={PencilLine} onClick={() => launch('rename')}>重命名工程</MenuItem>
             {project.original && <MenuItem icon={ScanEye} onClick={() => toggle('original')}>对照原件</MenuItem>}
+            {hasPdf && <MenuItem icon={ScanEye} onClick={inspectOriginal}>OCR 与表格校对</MenuItem>}
+            {hasPpt && <MenuItem icon={PanelTop} onClick={inspectOriginal}>查看母版、图表与动画</MenuItem>}
+            {!deck && <MenuItem icon={Play} shortcut="Ctrl ⇧ ↵" onClick={()=>launch('compile')}>工程与编译</MenuItem>}
             {!deck && <MenuItem icon={Presentation} onClick={() => launch('derive')}>另建演示副本</MenuItem>}
             <MenuItem icon={Download} shortcut="Ctrl ⇧ E" onClick={() => launch('export')}>导出副本…</MenuItem><hr/>
+            <MenuItem icon={Workflow} onClick={()=>session()}>DSH 会话与改稿</MenuItem>
+            <MenuItem icon={Blocks} onClick={()=>studio()}>工作台与创造模式</MenuItem><hr/>
             <MenuItem icon={Focus} shortcut="Ctrl ⇧ F" onClick={focus}>切换专注模式</MenuItem>
             <MenuItem icon={Keyboard} onClick={() => launch('keys')}>键盘快捷键</MenuItem>
             <MenuItem icon={X} onClick={() => dirty(tab) ? launch('close') : closeTab()}>关闭当前标签</MenuItem>
@@ -226,6 +258,8 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
           <div className="bar-divider"/>
           <IconButton icon={Save} label="保存工程 (Ctrl+S)" onClick={() => void save()}/>
           <IconButton icon={History} label="版本历史" aria-pressed={panel === 'history'} onClick={() => toggle('history')}/>
+          <IconButton icon={Blocks} label="工作台与创造模式" onClick={()=>studio()}/>
+          <IconButton icon={Workflow} label="DSH 会话与改稿" onClick={()=>session()}/>
           <button className="comments-toggle" aria-pressed={panel === 'comments'} onClick={() => toggle('comments')}><MessageSquareText size={16}/>批注{!!count && <span>{count}</span>}</button>
           <button className="primary export" onClick={() => launch('export')}><Download size={16}/>导出</button>
         </div>
@@ -233,7 +267,7 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
       <main className="work-area">
         <section className="editor-area" key={tab.key}>
           {content.kind === 'manuscript' ? <Writer ref={writer} source={content.source} project={project} view={view} update={update}
-            edit={(source,label,from,to) => updateTab(t => ({...commit(t, updateContent(t.project,{kind:'manuscript',source}), label, ['编辑文字','编辑源码'].includes(label)), view: {...t.view,from,to}}))}
+            edit={(source,label,from,to) => updateTab(t => t.project.content.kind==='manuscript'?({...commit(t, updateContent(t.project,{...t.project.content,source}), label, ['编辑文字','编辑源码'].includes(label)), view: {...t.view,from,to}}):t)}
             sidebar={sidebar} toggleSidebar={() => side(!sidebar)} onComment={addComment} status={notify} selectedThread={selected}
             onPage={(p,n) => pages(old => old[0] === p && old[1] === n ? old : [p,n])} onZoom={zoom} original={() => toggle('original')}
             onThread={id => {showPanel('comments'); setSelected(id)}}/> :
@@ -242,7 +276,7 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
               onSelect={ids => update({selected:ids})} onSlide={slideId => update({slideId})} onComment={addComment}/>}
         </section>
         {panel && <Inspector key={`inspector-${tab.key}`} panel={panel} tab={tab} close={() => {showPanel(undefined); annotate(undefined)}} draft={draft} cancel={() => annotate(undefined)}
-          selected={selected} save={saveEdit} add={addComment} jump={jump} travel={count => history('undo',count)} status={notify}/>}
+          selected={selected} save={saveEdit} add={addComment} jump={jump} travel={count => history('undo',count)} status={notify} inspectOriginal={inspectOriginal}/>}
       </main>
       <footer className="statusbar">
         {deck && <IconButton icon={PanelLeft} label="切换幻灯片列表" onClick={() => side(!sidebar)}/>}
@@ -252,7 +286,10 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
           <span>{info.count.toLocaleString()} 字</span></>}
         {!!project.warnings.length && <button className="warn-link" onClick={() => launch('warnings')}><CircleAlert size={13}/>{project.warnings.length} 条转换提示</button>}
         <div className="grow"/>
-        {!deck && <span className="preview-label" title="结构预览不会执行 TeX 命令，分页与实际编译可能不同。">快速排版 · 未编译</span>}
+        {hasPdf && <button className="status-action" onClick={inspectOriginal}><ScanEye size={14}/>OCR 校对</button>}
+        {hasPpt && <button className="status-action" onClick={inspectOriginal}><PanelTop size={14}/>原件结构</button>}
+        {content.kind==='manuscript' && <><span className="preview-label" title="结构预览不会执行 TeX 命令，分页与实际编译可能不同。">{build?.body===content?'快速排版 · 已有编译稿':'快速排版 · 未编译'}</span>
+          <button className="status-action" title="文件列表、正式 PDF 与 SyncTeX (Ctrl+Shift+Enter)" onClick={()=>launch('compile')}><Play size={12}/>工程与编译{content.tex && ` · ${content.tex.files.length+1}`}</button></>}
         <IconButton icon={Focus} size={15} label="专注模式 (Ctrl+Shift+F)" onClick={focus}/>
         <div className="bar-divider"/>
         <div className="zoom"><IconButton icon={Minus} size={14} label="缩小" disabled={view.zoom <= .5} onClick={() => zoom(view.zoom-.1)}/>
@@ -269,6 +306,8 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
         <button onClick={() => add(openTab(newProject('未命名演示', blankDeck())))}><Presentation/><strong>空白演示</strong><span>16:9 画布</span></button>
         <button onClick={() => add(openTab(newProject('街道上的微气候',{kind:'manuscript',source:beamerSource})))}><FileCode2/><strong>Beamer 文稿</strong><span>两帧 · 三步</span></button>
         <button onClick={() => add(openTab(sampleProject(),undefined,true))}><BookOpen/><strong>研究报告示例</strong><span>图表、公式与批注</span></button>
+        <button onClick={()=>launch('template')}><Files/><strong>基于现有 LaTeX 文档</strong><span>版式、结构或完整副本</span></button>
+        <button onClick={()=>launch('openTex')}><FolderTree/><strong>打开 LaTeX 工程</strong><span>文件夹、ZIP 或主文件</span></button>
       </div><button className="open-link" onClick={() => {closeModal(); void open()}}><FolderOpen size={18}/>打开或导入现有文档</button>
     </Dialog>}
     {modal === 'rename' && <Dialog title="重命名工程" close={closeModal}><form onSubmit={e => {e.preventDefault(); saveEdit({...project,title:cleanName(name)}, '重命名'); closeModal()}}>
@@ -282,7 +321,20 @@ export function App({initial, first}: {initial: Workspace; first: boolean}) {
         add(openTab({...newProject(`${project.title} · 演示`, result.content), warnings: result.warnings}))
       }}><Presentation size={16}/>创建演示副本</button></div>
     </Dialog>}
-    {modal === 'export' && <Export project={project} onClose={closeModal} onPrint={pdf} message={notify}/>}
+    {modal === 'export' && <Export project={project} onClose={closeModal} onPrint={pdf} message={notify} compile={()=>launch('compile')}/>}
+    <Suspense fallback={<div className="toast" role="status">正在打开工具…</div>}>
+      {(modal==='openTex'||modal==='template'||modal==='reuse') && <TemplateDialog mode={modal==='openTex'?'open':'template'} initial={modal==='reuse'&&content.kind==='manuscript'?content:undefined}
+        close={closeModal} create={(body,title,warnings)=>add(openTab({...newProject(cleanName(title),body),warnings}))}/>}
+      {modal==='compile' && content.kind==='manuscript' && <Compilation body={content} title={project.title} tab={tab.key} initialOffset={view.from} cache={build?.tab===tab.key?build:undefined} remember={remember}
+        edit={(body,label)=>updateTab(t=>commit(t,updateContent(t.project,body),label,label.startsWith('编辑 ')))} close={closeModal} save={save}
+        undo={tab.undo.length?()=>history('undo'):undefined} redo={tab.redo.length?()=>history('redo'):undefined} template={()=>launch('reuse')}/>}
+      {modal==='proof' && content.kind==='manuscript' && hasPdf && original && <PdfProof data={original} source={content.source} regions={content.regions} close={closeModal} apply={(source,regions)=>{
+        saveEdit(updateContent(project,{...content,source,regions}),'确认 PDF 校对结果');closeModal();notify('已将校对结果写入工作副本，可在版本历史中撤销。')
+      }}/>}
+      {modal==='details' && original && hasPpt && <PowerPointDetails original={original} slideId={slide?.id} close={closeModal}/>}
+      {modal==='studio' && <Studio project={project} close={closeModal} review={session} candidate={candidate}/>}
+      {agentTab===tab.key && <AgentDialog key={tab.key} visible={modal==='agent'} project={project} view={view} skill={skill} close={closeModal} studio={studio} commit={reviewEdit}/>}
+    </Suspense>
     {modal === 'close' && <Dialog title="要保存这份工程吗？" close={closeModal}>
       <p className="explanation">关闭后会移除「{project.title}」的本机草稿。未保存的修改将丢失。</p>
       <div className="dialog-actions"><button className="danger" onClick={closeTab}>不保存</button><button className="secondary" onClick={closeModal}>取消</button><button className="primary" onClick={async () => {if (await save()) closeTab()}}>保存并关闭</button></div>

@@ -1,5 +1,10 @@
 import { _electron as electron, test as base, expect, type ElectronApplication, type Page, type TestInfo } from '@playwright/test'
 import { existsSync } from 'node:fs'
+import { delimiter, dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import PptxGenJS from 'pptxgenjs'
+import { deflateSync } from 'node:zlib'
+import { Resvg } from '@resvg/resvg-js'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { Document, Header, Math as WordMath, MathFraction, MathRun, Paragraph, Packer, TextRun } from 'docx'
 import { strFromU8, unzipSync } from 'fflate'
@@ -86,6 +91,198 @@ async function output(app: ElectronApplication, page: Page, path: string, format
   await expect.poll(() => existsSync(path)).toBe(true)
   await expect(page.locator('dialog')).toHaveCount(0)
 }
+
+test('workbench: isolated session and real plugin, scoped proposal, review, receipt and undo',async({editor:{page}},info)=>{
+  // A private host fixture receives followups in memory. The plugin, local
+  // transport, desktop process, editor and proposal validator are production code.
+  type Tool = {execute:(input:unknown,exec:unknown)=>Promise<unknown>}
+  type Command = {name:string;handler:(input:unknown)=>Promise<{text:string}>}
+  const plugin=process.env.MARGIN_EXECUTABLE ? pathToFileURL(join(dirname(process.env.MARGIN_EXECUTABLE),'Margin-DSH/index.js')) : new URL('../bridge/index.js',import.meta.url)
+  const {apply}=await import(plugin.href)
+  const messages:string[]=[], commands=new Map<string,Command>(), cleanup:(()=>void)[]=[]
+  let registry:{get(name:string,scope:unknown):Tool|undefined}
+  const agent={id:crypto.randomUUID(),session:{},followup:(message:{content:{text:string}[]})=>{messages.push(message.content[0].text)}}
+  apply({agents:{get:(id:string)=>id===agent.id?agent:undefined},commands:{register:(cmd:Command)=>commands.set(cmd.name,cmd)},
+    tools:{include:(src:typeof registry)=>{registry=src},get:(name:string,scope:unknown)=>registry.get(name,scope)},
+    workingDirectory:{get:()=>info.outputDir,host:()=>undefined},skills:{snapshot:()=>({complete:true,skills:[]})},
+    effect:(fn:()=>()=>void)=>cleanup.push(fn()),on:()=>{}})
+  const signal=new AbortController().signal
+  const call=<T,>(name:string,input:unknown)=>registry.get(name,agent)!.execute(input,{agent,signal}) as Promise<T>
+  try {
+    const issue=await commands.get('margin-pair')!.handler({agent,signal,rawInput:''})
+    const code=/(?:[A-F\d]{4}-){3}[A-F\d]{4}/.exec(issue.text)![0]
+    await button(page,'DSH 会话与改稿').click();await page.getByLabel('DSH 配对码').fill(code);await button(page,'配对').click()
+    await expect(page.locator('.agent-session')).toContainText('已连接')
+    const old='城市绿地的降温效应研究',value='城市绿地与降温'
+    await button(page,'清空').click();await page.locator('.agent-targets label').filter({hasText:old}).getByRole('checkbox').check()
+    await page.getByLabel('任务指令').fill('精简标题');await button(page,'核对发送内容').click()
+    await expect(page.locator('.agent-payload')).toContainText(old);expect(messages).toHaveLength(0)
+    await button(page,'发送到原会话').click();await expect.poll(()=>messages.length).toBe(1)
+    const taskId=/Margin 任务 ([\w-]+)/.exec(messages[0])![1], requestId='req-1'
+    const {targets}=await call<{targets:{id:string}[]}>('margin_task',{taskId})
+    expect(targets).toHaveLength(1)
+    const target=targets[0].id,{text:expected}=await call<{text:string}>('margin_read',{taskId,target})
+    expect(expected).toBe(old)
+    await call('margin_change',{taskId,requestId,groups:[{id:'group-1',summary:'精简标题',dependsOn:[],ops:[{type:'text.replace',target,expected,value}]}]})
+    const receipt=async()=>(await call<{status:string}>('margin_diff',{taskId,requestId})).status
+    await expect(button(page,'接受本组')).toBeEnabled();await page.screenshot({path:info.outputPath('proposal.png')})
+    const title=page.locator('.editor-area .kind-title').first()
+    await expect(title).toContainText(old);await button(page,'接受本组').click();await expect(title).toContainText(value)
+    await expect.poll(receipt).toBe('accepted')
+    await button(page,'撤回本组').click();await expect(title).toContainText(old);await expect.poll(receipt).toBe('reverted')
+    await button(page,'结束任务并撤权').click();await button(page,'清空').click()
+    await page.locator('.agent-targets label').filter({hasText:old}).getByRole('checkbox').check()
+    await page.getByLabel('任务指令').fill('授权精简一次');await page.getByLabel('本次授权直接应用一份通过校验的提案').check()
+    await button(page,'核对发送内容').click();await button(page,'授权本次直改并发送').click()
+    await expect.poll(()=>messages.length).toBe(2)
+    const nextId=/Margin 任务 ([\w-]+)/.exec(messages[1])![1]
+    const next=await call<{targets:{id:string}[]}>('margin_task',{taskId:nextId})
+    const input={taskId:nextId,requestId:'req-2',groups:[{id:'g-2',summary:'精简',dependsOn:[],ops:[{type:'text.replace',target:next.targets[0].id,expected,value}]}]}
+    await call('margin_change',input);await expect(title).toContainText(value)
+    await expect.poll(async()=>(await call<{status:string}>('margin_diff',{taskId:nextId,requestId:'req-2'})).status).toBe('accepted')
+    await expect(call('margin_change',{...input,requestId:'extra'})).rejects.toThrow()
+    await button(page,'撤回本组').click();await expect(title).toContainText(old)
+    await button(page,'关闭对话框').click();await button(page,'DSH 会话与改稿').click()
+    await expect(page.locator('.mrv')).toContainText('已撤回');await expect(title).toContainText(old)
+    await button(page,'断开并撤权').click();await expect(page.locator('.agent-session')).toContainText('未配对')
+  } finally {cleanup.forEach(fn=>fn())}
+})
+
+test('workbench: narrow desktop keeps compilation and permission actions reachable',async({editor:{page,app}})=>{
+  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setContentSize(920,640))
+  const fits=async (selectors:string)=>{
+    const overflow=await page.locator(selectors).evaluateAll(elements=>elements.filter(el=>el.scrollWidth>el.clientWidth+2).map(el=>[el.className,el.scrollWidth,el.clientWidth]))
+    expect(overflow).toEqual([])
+  }
+  await page.keyboard.press('Control+Shift+Enter');await expect(button(page,'编译')).toBeInViewport()
+  await fits('dialog,.dialog-header,.build-main,.build-bar,.build-header')
+  await button(page,'新建子文件').click();await page.getByLabel('子文件相对路径').fill('内容/新段落.tex')
+  await button(page,'创建子文件').click();await expect(page.locator('.build-editor .cm-content')).toBeFocused()
+  await page.keyboard.insertText('测试内容');await expect(page.locator('.build-editor .cm-content')).toHaveText('测试内容')
+  await page.keyboard.press('Escape');await expect(page.locator('dialog')).toHaveCount(0)
+  await button(page,'DSH 会话与改稿').click();await expect(page.getByLabel('DSH 配对码')).toBeVisible()
+  await fits('dialog,.dialog-header,.agent-columns,.agent-line,.agent-bottom')
+  await page.keyboard.press('Escape');await expect(page.locator('dialog')).toHaveCount(0)
+  await button(page,'工作台与创造模式').click();await expect(button(page,'复制并改造')).toBeVisible()
+  await fits('dialog,.dialog-header,.studio');await page.keyboard.press('Escape')
+})
+
+test('workbench: inspect, duplicate, preview, authorize, export a recipe and remove it',async({editor:{app,page}},info)=>{
+  await button(page,'工作台与创造模式').click()
+  await button(page,'复制并改造').click()
+  await page.getByLabel('工作台名称').fill('组内初审')
+  await page.getByLabel('显示「责任作者」列').check()
+  await button(page,'样稿试用').click()
+  await expect(page.locator('dialog')).toContainText('只使用内置示例')
+  await button(page,'返回编辑').click();await button(page,'预览权限').click()
+  const install=button(page,'安装并启用')
+  await expect(install).toBeDisabled()
+  for (const box of await page.locator('dialog input[type=checkbox]').all()) await box.check()
+  await install.click()
+  await expect(page.locator('dialog')).toContainText('组内初审')
+  const recipe=info.outputPath('review.json')
+  await pick(app,recipe);await button(page,'下载配方').click()
+  await expect.poll(()=>existsSync(recipe)).toBe(true)
+  const body=JSON.parse(await readFile(recipe,'utf8'))
+  expect(body.name).toBe('组内初审');expect(body.owner).toBe(true);expect(body.network).toEqual([])
+  expect(JSON.stringify(body)).not.toContain('城市绿地')
+  await page.screenshot({path:info.outputPath('studio.png')})
+  await button(page,'停用').click(); await button(page,'卸载工作台').click();await button(page,'确认卸载').click()
+  await button(page,'关闭对话框').click();await expect(page.locator('.thread')).toHaveCount(2)
+  await expect(page.locator('.paper-sheet')).toHaveCount(2)
+})
+
+test('workbench: multi-file project, template, native compilation, both SyncTeX directions and ZIP',async({editor:{app,page}},info)=>{
+  test.setTimeout(100000)
+  const root=info.outputPath('多文件 工程'), source=join(root,'主 文稿.tex'),part=join(root,'章节','试验 A.tex')
+  await mkdir(join(root,'章节'),{recursive:true})
+  await writeFile(source,'\\documentclass{article}\n\\begin{document}\n\\section{Test}\nFirst page.\\newpage\n\\input{章节/试验 A}\n\\end{document}')
+  const original='First paragraph.\\par\nSecond paragraph.\\par'
+  await writeFile(part,original)
+  await pick(app,root);await button(page,'新建 (Ctrl+N)').click();await button(page,'打开 LaTeX 工程').or(page.locator('.new-options button').filter({hasText:'打开 LaTeX 工程'})).click()
+  await button(page,'选择工程文件夹').click();await button(page,'文件与依赖').click()
+  await expect(page.locator('.template-files')).toContainText('章节/试验 A.tex')
+  await button(page,'打开工程').click()
+  if (await button(page,'继续编辑').isVisible()) await button(page,'继续编辑').click()
+  await page.locator('button.status-action').filter({hasText:'工程与编译'}).click()
+  await page.locator('.build-list button').filter({hasText:'试验 A'}).click()
+  const code=page.locator('.build-editor .cm-content')
+  await expect(code).toContainText('Second paragraph')
+  await code.click(); await page.keyboard.press('Control+End');await page.keyboard.insertText(' edited')
+  await expect(code).toContainText('edited')
+  await button(page,'撤销工程修改').click();await expect(code).not.toContainText('edited')
+  await button(page,'重做工程修改').click();await expect(code).toContainText('edited')
+  await app.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:0,checkboxChecked:false})})
+  await button(page,'编译').click();await expect(page.locator('.build-footer')).toContainText('已取消')
+  await expect(page.locator('.build-paper canvas')).toHaveCount(0)
+  const installed=['pdflatex','synctex'].every(name=>process.env.PATH?.split(delimiter).some(dir=>existsSync(join(dir,name+(process.platform==='win32'?'.exe':'')))))
+  if (process.env.MARGIN_REQUIRE_NATIVE) expect(installed).toBe(true)
+  if (installed) {
+    await app.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1,checkboxChecked:false})})
+    await page.getByLabel('编译引擎').selectOption('pdflatex')
+    await button(page,'编译').click();await expect(page.locator('.build-footer')).toContainText('编译成功',{timeout:65000})
+    await expect(page.locator('.build-paper canvas')).toBeVisible()
+    await code.click();await page.keyboard.press('Control+End');await page.keyboard.press('Home')
+    await button(page,'定位 PDF').click()
+    await expect(page.locator('.build-footer')).toContainText('第 2 页')
+    const marker=page.locator('.sync-position');await expect(marker).toBeVisible()
+    const rect=await marker.boundingBox()
+    await page.mouse.click(rect!.x+8,rect!.y+8)
+    await expect(page.locator('.build-footer')).toContainText('试验 A.tex · 第 2 行')
+    await page.screenshot({path:info.outputPath('compile.png')})
+    const pdf=info.outputPath('compiled.pdf');await pick(app,pdf);await button(page,'导出编译 PDF').click()
+    await expect.poll(()=>existsSync(pdf)).toBe(true);expect((await readFile(pdf)).subarray(0,5).toString()).toBe('%PDF-')
+    await code.click();await page.keyboard.press('Control+End');await page.keyboard.insertText(' again')
+    await expect(button(page,'导出编译 PDF')).toBeDisabled();await expect(button(page,'定位 PDF')).toBeDisabled()
+  }
+  const zip=info.outputPath('source.zip');await pick(app,zip);await button(page,'工程 ZIP').click()
+  await expect.poll(()=>existsSync(zip)).toBe(true)
+  expect(strFromU8(unzipSync(await readFile(zip))['章节/试验 A.tex'])).toContain('edited')
+  await button(page,'关闭对话框').click()
+  const p=await roundTrip(app,page,info.outputPath('project.margin'))
+  expect(p.content.kind==='manuscript' && p.content.tex?.files[0]?.text).toContain('edited')
+  await page.locator('button.status-action').filter({hasText:'工程与编译'}).click();await button(page,'用它新建').click()
+  await button(page,'保留结构').click();await button(page,'创建新稿').click()
+  await expect(page.getByRole('tab')).toHaveCount(3)
+  if(await button(page,'继续编辑').isVisible())await button(page,'继续编辑').click()
+  await expect(page.locator('.paper-stack')).not.toContainText('First page')
+  expect(await readFile(part,'utf8')).toBe(original)
+})
+
+// Embed a raster as the entire page. There is deliberately no PDF text layer.
+function scannedPage() {
+  const rendered=new Resvg('<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420"><rect width="1200" height="420" fill="white"/><text x="75" y="220" font-family="Arial" font-size="90">MARGIN TEXT 1234</text></svg>').render()
+  const image=deflateSync(Buffer.from(rendered.pixels).filter((_b,i)=>i%4!==3))
+  const cmd='q 600 0 0 210 0 0 cm /Img Do Q'
+  const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 210] /Contents 4 0 R /Resources << /XObject << /Img 5 0 R >> >> >>',
+    `<< /Length ${cmd.length} >>\nstream\n${cmd}\nendstream`,
+    `<< /Type /XObject /Subtype /Image /Width 1200 /Height 420 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length ${image.length} >>\nstream\n${image.toString('latin1')}\nendstream`]
+  let pdf='%PDF-1.4\n',xref='xref\n0 6\n0000000000 65535 f \n'
+  for(const [i,obj] of objects.entries()) {xref+=`${String(pdf.length).padStart(10,'0')} 00000 n \n`;pdf+=`${i+1} 0 obj\n${obj}\nendobj\n`}
+  return Buffer.from(`${pdf}${xref}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`,'latin1')
+}
+
+test('workbench: scanned PDF, local recognition and merged cells survive a project round trip',async({editor:{app,page}},info)=>{
+  const file=info.outputPath('scan.pdf'),bytes=scannedPage();await writeFile(file,bytes);await open(app,page,file)
+  await button(page,'OCR 校对').click();await expect(page.locator('.proof-canvas canvas')).toBeVisible()
+  const languages=await page.evaluate(()=>window.margin!.ocr({action:'languages'}))
+  if (process.env.MARGIN_REQUIRE_NATIVE) expect(languages.languages).toEqual(expect.arrayContaining(['eng','chi_sim']))
+  if(languages.languages.includes('eng')) {
+    await page.getByLabel('OCR 语言').selectOption('eng');await button(page,'本地 OCR').click()
+    await expect(page.locator('.proof-candidate')).toContainText('1234',{timeout:27000})
+    await expect(button(page,'确认并锁定')).toBeEnabled()
+  }
+  await page.locator('.proof-tabs button').filter({hasText:'表格'}).click()
+  await page.getByLabel('表格 TSV').fill('Results\tSummary\nA\t1234')
+  await button(page,'向右合并').click();await expect(button(page,'拆分单元格')).toBeEnabled()
+  await page.screenshot({path:info.outputPath('proof.png')})
+  await button(page,'确认并锁定').click()
+  const p=await roundTrip(app,page,info.outputPath('checked.margin'))
+  expect(p.content.kind==='manuscript' && p.content.source).toContain('\\multicolumn{2}')
+  expect(p.content.kind==='manuscript' && p.content.regions?.[0]?.locked).toBe(true)
+  expect(await readFile(file)).toEqual(bytes)
+})
 
 test('offline desktop: edits, suggestions, undo, file reopen, local drafts and source sync', async ({editor:{app,page}}, info) => {
   await expect(page.locator('.plot svg')).toBeVisible()
@@ -556,6 +753,9 @@ test('Word original remains immutable through edits, comparison, export and save
   await page.getByRole('textbox',{name:'正文'}).first().fill('改写要点：森林。')
   await page.locator('.nav-compare').click()
   await expect(page.locator('.original-text')).toContainText('原文要点')
+  await expect(page.locator('.word-preview article.word-page')).toContainText('原文要点：森林。')
+  await button(page,'放大原件').click();await expect(button(page,'适应宽度')).toContainText('%')
+  await button(page,'适应宽度').click()
   await page.screenshot({path:info.outputPath('compare.png')})
   await roundTrip(app,page,project)
   await expect(page.getByRole('textbox',{name:'正文'}).first()).toHaveText('改写要点：森林。')
@@ -568,6 +768,26 @@ test('Word original remains immutable through edits, comparison, export and save
   await page.keyboard.press('Control+s')
   await expect(page.getByRole('status')).toContainText('磁盘上的文件已更改')
   expect(await readFile(project,'utf8')).toBe('external edits')
+})
+
+test('workbench: inspect native PowerPoint chart and preserve its workbook while editing notes',async({editor:{app,page}},info)=>{
+  const deck=new PptxGenJS(),slide=deck.addSlide()
+  slide.addText('站点温差',{x:0.5,y:0.2,w:5,h:0.6,fontSize:24})
+  slide.addChart(deck.ChartType.bar,[{name:'均值',labels:['甲站','乙站'],values:[-4,25]}],{x:1,y:1,w:7,h:3.9})
+  slide.addNotes('请解释两组测量的差别')
+  const original=await deck.write({outputType:'uint8array'}) as Uint8Array
+  const before=unzipSync(original),file=info.outputPath('chart.pptx'),copy=info.outputPath('preserved.pptx')
+  await writeFile(file,original);await open(app,page,file)
+  await page.locator('button.status-action').filter({hasText:'原件结构'}).click()
+  await expect(page.getByLabel('图表缓存数值')).toContainText('乙站');await expect(page.getByLabel('图表缓存数值')).toContainText('25')
+  await page.screenshot({path:info.outputPath('powerpoint.png')});await button(page,'关闭对话框').click()
+  await page.getByRole('textbox',{name:'演讲者备注'}).fill('更新讲述要点')
+  await output(app,page,copy,'PPTX')
+  const after=unzipSync(await readFile(copy)),parts=Object.keys(before).filter(p=>/(?:chart1\.xml|\.xlsx|slideMaster1\.xml)$/.test(p))
+  expect(parts.length).toBeGreaterThanOrEqual(3)
+  for (const part of parts) expect(after[part]).toEqual(before[part])
+  expect(strFromU8(after['ppt/notesSlides/notesSlide1.xml'])).toContain('更新讲述要点')
+  expect((await readFile(file)).equals(original)).toBe(true)
 })
 
 test('Beamer stays a manuscript, an explicitly derived slide deck edits and reimports as PPTX', async ({editor:{app,page}},info) => {

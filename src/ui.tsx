@@ -16,7 +16,7 @@ export function Dialog({title, tools, children, close, wide}: {title: string; to
     modal.querySelector<HTMLElement>('[data-autofocus]')?.focus()
     return () => modal.close()
   }, [])
-  return <dialog ref={ref} className={`modal${wide ? ' wide' : ''}`} onCancel={close} aria-labelledby={heading}
+  return <dialog ref={ref} className={`modal${wide ? ' wide' : ''}`} onCancel={event=>{event.preventDefault();close()}} aria-labelledby={heading}
     onClick={e => {if (e.target === e.currentTarget) close()}}>
     <div className="modal-inner"><div className="dialog-header"><h2 id={heading}>{title}</h2>{tools}<IconButton icon={X} label="关闭对话框" onClick={close}/></div>
       {children}

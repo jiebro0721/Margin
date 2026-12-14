@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "连接 Margin",
+    "description": "在当前会话输入 /margin-pair，将两分钟内有效的一次性配对码填入本机 Margin。发送任务时，当前模型可按需读取获准片段，返回提案、技能成果或候选工作台。修改由 Margin 审核。原版技能需另行接入。使用 /margin-disconnect 撤销连接。"
+  }
+}

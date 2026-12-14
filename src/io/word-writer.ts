@@ -9,6 +9,7 @@ import { displayEquation, equationIndex, type EquationEntry } from '../core/equa
 import { parseTex, plainTex } from '../core/tex.ts'
 import { afterOptions, bracedArgument, tokenize } from '../core/tex-text.ts'
 import { readOffice, xml } from './ooxml.ts'
+import { wordAccents } from '../word/accents.ts'
 
 const brackets = new Map([['()', MathRoundBrackets], ['[]', MathSquareBrackets],
   ['{}', MathCurlyBrackets], ['⟨⟩', MathAngledBrackets]])
@@ -46,8 +47,32 @@ function delimiter(left: string, right: string, content: MathComponent[]) {
   ]})
 }
 
-// KaTeX places the operand next to a large operator, not inside the script node. Consume only
-// the next atom (a group for imported OMML), leaving subsequent relations and terms intact.
+// With plain parentheses KaTeX can put a superscript on the closing delimiter
+// alone. Keep the entire balanced operand in m:e and apply the script to it.
+function operandAt(nodes: Element[], start: number, depth: number) {
+  const first = nodes[start]
+  if (!first || first.localName === 'mspace') return
+  if (first.localName !== 'mo') return {content:components(first,depth+1),end:start}
+  const left=first.textContent, right=left==='('?')':left==='['?']':''
+  if (!right || depth>48) return
+  let level=1
+  for(let end=start+1;end<nodes.length;end++) {
+    const last=nodes[end], kind=last.localName
+    const base=/^(msup|msub|msubsup)$/.test(kind)?last.children[0]:last
+    if (base?.localName!=='mo') continue
+    if (base.textContent===left) level++
+    if (base.textContent!==right || --level) continue
+    if (end===start+1) return
+    const children=[delimiter(left,right,row(nodes.slice(start+1,end),depth+1))]
+    const part=(n:number)=>components(last.children[n],depth+1)
+    const content=kind==='msup'?[new MathSuperScript({children,superScript:part(1)})]:
+      kind==='msub'?[new MathSubScript({children,subScript:part(1)})]:
+      kind==='msubsup'?[new MathSubSuperScript({children,subScript:part(1),superScript:part(2)})]:children
+    return {content,end}
+  }
+}
+
+// KaTeX places the operand next to the operator. Leave subsequent terms intact.
 function row(nodes: Element[], depth: number): MathComponent[] {
   const output: MathComponent[] = []
   for (let i = 0; i < nodes.length; i++) {
@@ -62,25 +87,27 @@ function row(nodes: Element[], depth: number): MathComponent[] {
     const plain = kind === 'mi' && next?.textContent === '\u2061'
     const fn = plain ? item.textContent : scripted && base?.localName === 'mrow' && base.children[1]?.textContent === '\u2061'
       ? base.children[0].textContent : undefined
-    const operand = nodes[i + (plain ? 2 : 1)]
-    if (fn && /^(sin|cos|tan|ln|log|lim)$/.test(fn) && operand && operand.localName !== 'mo' && (plain || kind === 'msub' || kind === 'munder')) {
+    const isFunction = !!fn && /^(sin|cos|tan|ln|log|lim)$/.test(fn) && (plain || kind === 'msub' || kind === 'munder')
+    const large = op === '∑' || op === '∫'
+    const operand = isFunction || large ? operandAt(nodes,i+(plain?2:1),depth) : undefined
+    if (isFunction && operand) {
       const run = new MathRun({text: fn, style: 'plain'})
       const name = plain ? run : kind === 'munder'
         ? new MathLimitLower({children: [run], limit: components(item.children[1], depth + 1)})
         : new MathSubScript({children: [run], subScript: components(item.children[1], depth + 1)})
-      output.push(new MathFunction({name: [name], children: components(operand, depth + 1)}))
-      i += plain ? 2 : 1
-    } else if ((op === '∑' || op === '∫') && next && !['mo', 'mspace'].includes(next.localName)) {
+      output.push(new MathFunction({name: [name], children: operand.content}))
+      i = operand.end
+    } else if (large && operand) {
       const lower = ['msub', 'msubsup', 'munder', 'munderover'].includes(kind)
       const upper = ['msup', 'msubsup', 'mover', 'munderover'].includes(kind)
       const Operator = op === '∑' ? MathSum : MathIntegral
       output.push(new Operator({
-        children: components(next, depth + 1),
+        children: operand.content,
         subScript: lower ? components(item.children[1], depth + 1) : undefined,
         superScript: upper ? components(item.children[lower ? 2 : 1], depth + 1) : undefined,
         limits: !scripted ? undefined : kind.startsWith('ms') ? 'side' : 'aboveBelow',
       }))
-      i++
+      i=operand.end
     } else output.push(...components(item, depth + 1))
   }
   return output
@@ -114,11 +141,18 @@ function components(node: Element, depth = 0): MathComponent[] {
       return [new MathRun({ text, normalText: !!text.trim() })]
     }
     case 'mspace': return [new MathRun(' ')]
-    case 'mover':
-      if (node.getAttribute('accent') !== 'true' || node.children[1]?.textContent !== 'ˉ') throw new Error('Unsupported accent')
-      return [new BuilderElement({name: 'm:bar', children: [
-        new BuilderElement({name: 'm:barPr', children: [mathProperty('pos', 'top')]}), createMathBase({children: part(0)}),
+    case 'mover': case 'munder': {
+      const top=node.localName==='mover',mark=node.children[1]
+      if(node.getAttribute(top?'accent':'accentunder')!=='true' || mark?.localName!=='mo') throw new Error('Unsupported accent')
+      if(mark.textContent==='‾' || (top && mark.textContent==='ˉ')) return [new BuilderElement({name: 'm:bar', children: [
+        new BuilderElement({name: 'm:barPr', children: [mathProperty('pos', top?'top':'bot')]}), createMathBase({children: part(0)}),
       ]})]
+      const chr=top && wordAccents.get(mark.textContent)
+      if(!chr) throw new Error('Unsupported accent')
+      return [new BuilderElement({name:'m:acc',children:[
+        new BuilderElement({name:'m:accPr',children:[mathProperty('chr',chr)]}),createMathBase({children:part(0)}),
+      ]})]
+    }
     case 'mfrac':
       if (node.hasAttribute('linethickness')) throw new Error('Unsupported fraction layout')
       return [new MathFraction({ numerator: part(0), denominator: part(1) })]

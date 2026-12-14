@@ -1,6 +1,17 @@
+export type TexEngine = 'xelatex' | 'pdflatex' | 'lualatex'
+export interface TexFile {path: string; text?: string; base64?: string}
+/** The entry file has one source of truth, Manuscript.source. */
+export interface TexTree {entry: string; engine: TexEngine; files: TexFile[]}
+export interface ProofRegion {
+  page: number; x: number; y: number; w: number; h: number; method: string; confidence?: number
+  text: string; tex: string; locked: boolean; from: number; to: number
+}
+
 export interface Manuscript {
   kind: 'manuscript'
   source: string
+  tex?: TexTree
+  regions?: ProofRegion[]
 }
 
 /** Slide positions and font sizes are measured in canvas pixels. */

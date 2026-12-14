@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowRight, FileCode2, FileText, Presentation, Printer } from 'lucide-react'
+import { ArrowRight, FileCode2, FileText, FolderArchive, Presentation, Printer } from 'lucide-react'
 import type { Project } from './core/project.ts'
 import { fromBase64 } from './core/project.ts'
 import { Dialog } from './ui.tsx'
@@ -9,19 +9,20 @@ import { Paper } from './writer/Paper.tsx'
 import { SlideView } from './deck/DeckEditor.tsx'
 import { isBeamer } from './core/tex.ts'
 
-type Format = 'tex'|'pdf'|'docx'|'pptx'
-export function Export({project: p, onClose, onPrint, message}: {project: Project; onClose: () => void; onPrint: () => Promise<boolean>; message: (s:string) => void}) {
+type Format = 'tex'|'pdf'|'docx'|'pptx'|'zip'
+export function Export({project: p, onClose, onPrint, message, compile}: {project: Project; onClose: () => void; onPrint: () => Promise<boolean>; message: (s:string) => void;compile:()=>void}) {
   const body = p.content
   const [format, pick] = useState<Format>(body.kind === 'deck' ? 'pptx' : 'pdf')
   const [busy, setBusy] = useState(false), [error, showError] = useState('')
   const [pending, prepare] = useState<{warnings: string[]; data: Uint8Array}>()
-  const choices = body.kind === 'deck' ? ['pptx','pdf'] as const : ['pdf','docx','tex'] as const
+  const choices = body.kind === 'deck' ? ['pptx','pdf'] as const : ['pdf','docx','tex','zip'] as const
   const info = {
     pdf: [Printer, 'PDF', body.kind === 'deck' ? '每张幻灯片一页。不含编辑控件、批注和备注。' :
       `使用当前快速排版，不运行 TeX。复杂宏和图表可能显示为源码，分页与原稿可能不同。${isBeamer(body.source) ? '每帧合并分步输出。' : ''}`],
     tex: [FileCode2, 'LaTeX 源码', '导出 UTF-8 格式的主文件。未嵌入外部字体、子文件和图片。'],
-    pptx: [Presentation, 'PowerPoint', '以可编辑对象重建演示，保留讲者备注。主题、动画、组合关系和复杂图表不保证还原。'],
-    docx: [FileText, 'Word 文档', '有 Word 原件时先尝试局部回填；无法安全回填的内容将在重建前列出。检查副本是否带有原件的作者和隐藏信息。'],
+    zip: [FolderArchive, '工程源码包', '包含入口、全部子文件和资源。分享前请检查未引用的文件、注释与作者信息。'],
+    pptx: [Presentation, 'PowerPoint', '有 PPTX 原件时优先回填副本，保留母版、图表和动画。请核对改动的对象与可能保留的隐藏信息。'],
+    docx: [FileText, 'Word 文档', '有 Word 原件时先尝试局部回填。无法安全回填的内容将在重建前列出。检查副本是否带有原件的作者和隐藏信息。'],
   } as const
   async function exportNow() {
     setBusy(true); showError('')
@@ -31,9 +32,15 @@ export function Export({project: p, onClose, onPrint, message}: {project: Projec
         if (!await onPrint()) return
       } else {
         let data = pending?.data
-        if (!data && body.kind === 'deck') data = await (await import('./io/pptx.ts')).exportPptx(body)
+        if (!data && body.kind === 'deck') {
+          const original = p.original && /\.pptx$/i.test(p.original.name) ? fromBase64(p.original.base64) : undefined
+          const result = await (await import('./io/pptx.ts')).exportPptxCopy(body,original)
+          if (result.warnings.length) {prepare(result);return}
+          data = result.data
+        }
         else if (!data && body.kind === 'manuscript') {
           if (format === 'tex') data = new TextEncoder().encode(body.source)
+          else if (format === 'zip') data = (await import('./tex/template.ts')).texArchive(body)
           else {
             const original = p.original && /\.docx$/i.test(p.original.name) ? fromBase64(p.original.base64) : undefined
             const result = await (await import('./io/manuscript.ts')).exportDocx(body.source, original)
@@ -54,6 +61,8 @@ export function Export({project: p, onClose, onPrint, message}: {project: Projec
       return <button key={f} disabled={busy} aria-pressed={format === f} onClick={() => {pick(f); prepare(undefined); showError('')}}><Icon/>{name}<small>.{f}</small></button>
     })}</div>
     <p className="explanation">{info[format][2]}</p>
+    {body.kind==='manuscript' && (format==='pdf'||format==='docx') && !!body.tex?.files.length && <p className="notice">快速排版和 Word 导出只处理入口正文，不展开子文件。</p>}
+    {body.kind==='manuscript' && format==='pdf' && <button className="subtle-link" disabled={busy} onClick={compile}>前往工程与编译，生成正式 PDF →</button>}
     {pending && <div className="warning-list"><b>导出前请确认</b>{pending.warnings.map((w,i) => <p key={i}>{w}</p>)}</div>}
     {error && <p role="alert" className="notice">{error}</p>}
     <div className="dialog-actions"><button className="secondary" disabled={busy} onClick={onClose}>取消</button><button className="primary" disabled={busy} onClick={exportNow}>{busy ? '正在处理…' : pending ? '仍导出副本' : `导出 ${format.toUpperCase()}`}<ArrowRight size={15}/></button></div>

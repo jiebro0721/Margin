@@ -1,0 +1,54 @@
+.modal.wide:has(.build-workspace){width:min(1650px,96vw);max-height:95dvh;overflow:hidden}
+.modal:has(.build-workspace) .modal-inner{display:flex;flex-direction:column;height:min(1050px,93dvh);padding:0}
+.modal:has(.build-workspace) .dialog-header{margin:0;padding:13px 18px;flex-wrap:wrap}
+.build-header,.build-bar,.build-footer,.build-trust,.build-workspace button,.build-new,.build-confirm{display:flex;align-items:center;gap:7px}
+.build-header{margin-left:auto;gap:6px}
+.build-header select,.build-bar select{border:1px solid #dce3e6;border-radius:7px;background:white;height:32px;padding:0 5px}
+.build-bar select{height:26px;font-size:12px}
+.build-workspace{display:flex;flex:1;min-height:0;flex-direction:column}
+.build-main{display:grid;grid-template-columns:clamp(165px,15vw,236px) minmax(0,1fr) minmax(0,1fr);min-height:0;flex:1;border-block:1px solid var(--line)}
+.build-main>*,.build-list{display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
+.build-main>aside{background:#f8fafb;border-right:1px solid var(--line)}
+.build-bar{height:43px;flex:none;padding:0 12px;color:#48545c;border-bottom:1px solid var(--line);background:#f8fafb}
+.build-bar i{flex:1}
+.build-bar b,.build-bar strong,.build-list span,.build-footer span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.build-bar b{font-size:12px;direction:rtl;text-align:left}
+.build-bar span,.build-cursor{font-size:12px;color:var(--muted)}
+.build-bar button{flex:none}
+.build-cursor{padding:6px 12px;border-top:1px solid var(--line);text-align:right}
+.build-editor{border-right:1px solid var(--line)}
+.build-code{flex:1;min-height:0}
+.build-code .source-editor{border:0}
+.build-code .cm-content{padding-bottom:30vh}
+.build-list{padding:8px;overflow:auto;flex:1;gap:3px}
+.build-list button{flex:none;min-height:34px;padding:6px 8px;text-align:left;border-radius:6px}
+.build-list button svg{flex:none;color:#78868b}
+.build-list button[aria-pressed=true],.build-list button:hover{color:var(--teal);background:#e1f0ea}
+.build-list button[aria-pressed=true] svg{color:inherit}
+.build-list button small{margin-left:auto;font-size:11px;color:var(--teal);flex:none}
+.build-template{margin:10px;justify-content:center}
+.build-new{padding:10px;gap:3px}
+.build-new input{min-width:0;font-size:12px}
+.build-confirm{padding:10px;background:#fff3df;color:#7c5024;font-size:12px}
+.build-confirm button{color:#a63325;flex:none}
+.build-result{background:var(--desk)}
+.build-paper-view{min-height:0;overflow:auto;flex:1;padding:16px;scrollbar-gutter:stable both-edges}
+.build-paper{position:relative;margin:auto;box-shadow:0 1px 7px #18252f1f}
+.build-paper canvas{display:block;width:100%}
+.build-paper canvas.locatable{cursor:crosshair}
+.sync-position{position:absolute;transform:translate(-50%,-50%);width:16px;height:16px;background:#20ac7966;border:2px solid #087256;border-radius:50%;pointer-events:none;box-shadow:0 0 0 6px #26b39225}
+.sync-matches{padding:8px 12px;background:white;max-height:100px;overflow:auto}
+.sync-matches button{color:var(--teal);padding:6px}
+.build-blank{display:flex;flex:1;align-items:center;justify-content:center;flex-direction:column;color:#627178;gap:14px;text-align:center;line-height:1.8;padding:22px;overflow:auto;overflow-wrap:anywhere}
+.build-blank p{max-width:285px}
+.build-blank img{max-width:100%;max-height:80%;object-fit:contain}
+.build-blank strong,.build-blank svg{color:var(--teal)}
+.build-log{background:#1f3037;color:#ecf5f3;padding:12px 18px;overflow:auto;max-height:23dvh;user-select:text}
+.build-log button{color:#a7e3c6;font-weight:600;margin:2px 0 9px}
+.build-log pre{margin:0;font:12px/1.55 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.build-footer,.build-trust{padding:9px 18px;font-size:12px;color:#51636b}
+.build-footer{justify-content:space-between;color:var(--teal);min-height:35px}
+.build-footer button{flex:none}
+.build-trust{background:#f8fafb;border-top:1px solid var(--line);line-height:1.6}
+.build-trust input{width:auto;margin:0;accent-color:var(--teal)}
+@media (max-width:1100px){.build-header{gap:2px}.build-header .secondary,.build-header .primary{padding:0 9px}.build-bar{padding:0 6px;gap:3px}.build-main{grid-template-columns:155px minmax(0,1fr) minmax(0,1fr)}}

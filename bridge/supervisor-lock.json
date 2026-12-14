@@ -1,0 +1,120 @@
+{
+  "source": "https://github.com/HKUSTDial/Supervisor-Skills",
+  "version": "snapshot-4ad080c411199bd2",
+  "skills": {
+    "idea-evaluator": {
+      "digest": "1d615a9f69fa1f4e661645cefe425cd23a69be748f02c4ca1a27cf588b29af6d",
+      "references": [
+        "domain-evaluation-frameworks.md",
+        "fatal-flaws.md",
+        "five-dimensions.md",
+        "lifecycle-capability-matching.md",
+        "paradigm-elephant.md",
+        "paradigm-examples.md",
+        "paradigm-first-principles.md",
+        "paradigm-hamming.md",
+        "paradigm-shift-probe.md",
+        "paradigm-technology-cycle.md",
+        "worked-examples.md"
+      ]
+    },
+    "deep-research": {
+      "digest": "5a890075feea5d5c71e7741da26c793242d879541e4f320cefbfcf0d2b758369",
+      "references": [
+        "citation-protocol.md",
+        "hedge-calibration.md",
+        "output-structure.md",
+        "quality-gates.md",
+        "search-strategy.md",
+        "self-adversarial.md",
+        "synthesis-framework.md"
+      ]
+    },
+    "vibe-research-workflow": {
+      "digest": "84ece55b2a7a8eb12e4dad22382abfc8e5c5b5b932691cfd54119e6a72fbc6a5",
+      "references": [
+        "behavior-guidelines.md",
+        "tool-selection.md",
+        "vibe-coding.md",
+        "vibe-figure.md",
+        "vibe-writing.md"
+      ]
+    },
+    "tech-paper-template": {
+      "digest": "33e8dc03f4e3f15d94f71edec54e8909757152bd323d2ae5c6c596257a3b4e5e",
+      "references": [
+        "consistency-checks.md",
+        "paper-types.md",
+        "thinking-template.md",
+        "worked-examples.md"
+      ]
+    },
+    "benchmark-paper-template": {
+      "digest": "ee656d9468e0ad61da310e1db0f113b10e0eb159888bf7636b956a634a7656c0",
+      "references": [
+        "benchmark-design.md",
+        "checklist.md",
+        "construction-pipeline.md",
+        "experiments.md",
+        "gap-analysis.md",
+        "instantiation-template.md",
+        "orchestrator-notes.md",
+        "paper-structure.md"
+      ]
+    },
+    "intro-drafter": {
+      "digest": "df5de9302f3316d6a2a44cec15f61e3a92117c725792190fa1dd08d80f846817",
+      "references": [
+        "contribution-patterns.md",
+        "evidence-discipline.md",
+        "flowchart.md",
+        "paper-types.md",
+        "prose-delivery.md",
+        "running-example.md",
+        "worked-examples.md"
+      ]
+    },
+    "paper-writer": {
+      "digest": "b804774165d1085b42b66c29b4887b8fc9544d44a0630d0ce848887e311687b0",
+      "references": [
+        "academic-phrasebank.md",
+        "ai-tone-guardrails.md",
+        "citation-style.md",
+        "evidence-discipline.md",
+        "prose-delivery.md",
+        "section-conventions.md",
+        "section-guidance.md",
+        "verification-checklist.md",
+        "verification-ladder.md"
+      ]
+    },
+    "paper-polish": {
+      "digest": "e840183ce7a9dfb2f2adaf4caa6d3e4cf5e370ff554896bd1b8e79995c5c1338",
+      "references": [
+        "academic-phrasebank.md",
+        "ai-tone-guardrails.md",
+        "section-conventions.md"
+      ]
+    },
+    "pre-submission-reviewer": {
+      "digest": "f22784d72a913e92c6c4570033e4dcde442dd89e8590c592213447b7ae97b481",
+      "references": [
+        "forbidden-patterns.md",
+        "grammar-rules.md",
+        "latex-rules.md",
+        "logic-and-structure.md",
+        "section-guides.md"
+      ]
+    },
+    "figure-designer": {
+      "digest": "91061efe52456fa246c1af34e73a9d35c812f295ddb58c746d415005552e2891",
+      "references": [
+        "design-rules.md",
+        "experimental-results.md",
+        "motivated-example.md",
+        "solution-overview.md",
+        "tools.md"
+      ]
+    }
+  }
+}

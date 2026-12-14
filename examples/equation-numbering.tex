@@ -1,0 +1,45 @@
+\documentclass[UTF8,11pt]{ctexart}
+\usepackage{amsmath}
+\usepackage[a4paper,margin=26mm]{geometry}
+\numberwithin{equation}{section}
+\title{树荫下的温差有多大？}
+\author{Margin 公式编号示例}
+\date{}
+\begin{document}
+\maketitle
+
+\section{同一时刻的温差}
+
+在广场和林下各放一支温度计。用广场读数减去林下读数，正值表示树荫下更凉爽。两支温度计的读数都用摄氏度表示。
+
+\begin{equation}
+\Delta T_i = P_i - S_i
+\label{eq:gap}
+\end{equation}
+
+例如，广场为 37.6 度，林下为 32.9 度。把这组模拟读数代入式\eqref{eq:gap}，得到下式。
+
+\begin{equation}
+37.6-32.9=4.7
+\tag{A}\label{eq:example}
+\end{equation}
+
+式\eqref{eq:example}只反映一次观测。要比较整段时间，先对等间隔观测的温差取平均值。
+
+\begin{equation}
+\overline{\Delta T}=\frac{1}{n}\sum_{i=1}^{n}{\Delta T_i}
+\label{eq:mean}
+\end{equation}
+
+\section{温差的波动}
+
+平均值接近的两天，最热时段的表现仍可能不同。利用式\eqref{eq:mean}的平均值，可以计算温差的样本标准差。
+
+\begin{equation}
+s=\sqrt{\frac{1}{n-1}\sum_{i=1}^{n}(\Delta T_i-\overline{\Delta T})^2}
+\label{eq:spread}
+\end{equation}
+
+式\eqref{eq:spread}至少需要两组读数。标准差越小，这段时间里各次测得的温差越接近平均值。
+
+\end{document}

@@ -1,6 +1,8 @@
 import type { Deck, ImportResult, Slide, SlideElement } from '../core/model.ts'
+import { chartData, chartPreview, type ChartData } from './pptx-charts.ts'
 import { box, EMU, identity, transform, type Matrix } from './pptx-geometry.ts'
 import { checkedImage, child, children, descendants, flag, number, presentationParts, relId, type XmlNode } from './pptx-parts.ts'
+import { preservePptx } from './pptx-preserve.ts'
 import { plainText, styles } from './pptx-style.ts'
 
 function placeholder(node: XmlNode) {
@@ -19,17 +21,38 @@ function templates(root: XmlNode) {
   return { byIndex, byType }
 }
 
-function notes(root: XmlNode) {
-  const text: string[] = []
-  for (const sp of descendants(root, 'sp')) {
+function noteShapes(root: XmlNode) {
+  return descendants(root, 'sp').filter(sp => {
     const ph = placeholder(sp)
-    if (!ph || ph.getAttribute('type') === 'body') text.push(plainText(child(sp, 'txBody')))
-  }
-  return text.filter(Boolean).join('\n') || undefined
+    return !ph || ph.getAttribute('type') === 'body'
+  })
 }
 
-/** Read native slide objects; the original package is never run, rendered to a bitmap or modified. */
-export async function importPptx(data: Uint8Array): Promise<ImportResult<Deck>> {
+export interface NativeObject {
+  source: string
+  node: Element
+  parent: Matrix
+  xfrm?: Element
+  kind: 'shape' | 'cell' | 'background' | 'chart'
+}
+
+export interface NativeSlide {
+  slide: Slide
+  ref: Element
+  path: string
+  root: Element
+  layoutPath?: string
+  masterPath?: string
+  themePath?: string
+  notesPath?: string
+  noteShapes: Element[]
+  objects: NativeObject[]
+  charts: { node: Element; path?: string; data?: ChartData }[]
+}
+
+/** Recreate the relationship and node map from the original, including elements
+ * projected from tables, groups and masters. Never trust XML paths from a project. */
+export async function readPptxSource(data: Uint8Array, legacy = false) {
   const warnings = new Set<string>()
   const parts = presentationParts(data, message => warnings.add(message))
   const main = parts.related('', 'officeDocument') ?? 'ppt/presentation.xml'
@@ -39,8 +62,15 @@ export async function importPptx(data: Uint8Array): Promise<ImportResult<Deck>> 
   const width = number(size, 'cx', 1280 * EMU) / EMU, height = number(size, 'cy', 720 * EMU) / EMU
   if (width <= 0 || height <= 0 || width > 1e5 || height > 1e5) throw new Error('演示页面尺寸无效。')
   const slides: Slide[] = []
+  const pages: NativeSlide[] = []
+  const charts = new Map<string, ChartData | undefined>()
   const refs = children(child(presentation, 'sldIdLst'), 'sldId')
   if (!refs.length || refs.length > 1000) throw new Error('演示文稿为空或超过 1000 页。')
+  // Prefix every imported object's identity with its package digest. This survives
+  // JSON, history and reorder operations without another persisted project field.
+  const digest = legacy ? '' : '-' + Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
+    data.buffer instanceof ArrayBuffer ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : Uint8Array.from(data))),
+  byte => byte.toString(16).padStart(2, '0')).join('')
   const seenSlides = new Set<string>()
   let visited = 0, chars = 0
   const limit = () => { if (++visited > 25000) throw new Error('演示文稿对象数量超过安全上限。') }
@@ -61,13 +91,19 @@ export async function importPptx(data: Uint8Array): Promise<ImportResult<Deck>> 
     const layout = parts.root(layoutPath)
     const masterPath = layoutPath && parts.related(layoutPath, 'slideMaster')
     const master = parts.root(masterPath)
-    const theme = parts.root((masterPath && parts.related(masterPath, 'theme')) ?? parts.related(main, 'theme'))
+    const themePath = (masterPath && parts.related(masterPath, 'theme')) ?? parts.related(main, 'theme')
+    const theme = parts.root(themePath)
     const mapping = child(root, 'clrMapOvr', 'overrideClrMapping') ?? child(layout, 'clrMapOvr', 'overrideClrMapping') ?? child(master, 'clrMap')
-    const style = styles(theme, master, mapping, warn)
+    const style = styles(theme, master, mapping, warn, legacy ? undefined : child(presentation, 'defaultTextStyle'), legacy)
     const placeholders = templates(layout), defaults = templates(master)
-    const slide: Slide = { id: `slide-${index + 1}`, background: '#FFFFFF', elements: [], notes: notes(parts.root(parts.related(path, 'notesSlide'))) }
+    const notesPath = parts.related(path, 'notesSlide')
+    const bodies = noteShapes(parts.root(notesPath))
+    const notes = bodies.map(n => plainText(child(n, 'txBody'))).filter(Boolean).join('\n') || undefined
+    const slide: Slide = { id: `slide-${index + 1}${digest}`, background: '#FFFFFF', elements: [], notes }
+    const page: NativeSlide = { slide, ref, path, root, layoutPath, masterPath, themePath, notesPath, noteShapes: bodies,
+      objects: [], charts: [] }
     account(slide.notes?.length ?? 0)
-    function add(element: SlideElement) {
+    function add(element: SlideElement, origin: NativeObject) {
       if (slide.elements.length >= 10000) throw new Error('单页演示对象超过 10000 个。')
       if ((element.fontFamily?.length ?? 0) > 512) { element.fontFamily = undefined; warn('无效的字体名称已忽略。') }
       if (element.strokeWidth != null && !(element.strokeWidth >= 0 && element.strokeWidth <= 1e6)) {
@@ -75,8 +111,10 @@ export async function importPptx(data: Uint8Array): Promise<ImportResult<Deck>> 
         warn('无效的描边粗细已使用默认值。')
       }
       account((element.src?.length ?? 0) + (element.text?.length ?? 0))
+      if (!legacy && (origin.source !== path || origin.kind === 'background')) element.locked = true
       element.id = `${slide.id}-object-${slide.elements.length + 1}`
       slide.elements.push(element)
+      page.objects.push(origin)
     }
 
     for (const source of [path, layoutPath, masterPath]) {
@@ -88,17 +126,17 @@ export async function importPptx(data: Uint8Array): Promise<ImportResult<Deck>> 
       if (blip) {
         const src = parts.image(source, blip)
         if (src) {
-          add({ id: '', type: 'image', x: 0, y: 0, width, height, src })
-          warn('背景图片已作为独立底层图片导入。')
+          add({ id: '', type: 'image', x: 0, y: 0, width, height, src }, { node: bg, source, parent: identity, kind: 'background' })
+          warn('背景图片在编辑器中显示为锁定的底层图片。')
         } else warn('未导入外部、缺失或不支持的背景图片。')
-      } else slide.background = style.paint(bgProps) ?? style.color(child(bg, 'bgRef')) ?? '#FFFFFF'
+      } else slide.background = style.paint(bgProps) ?? (legacy ? style.color : style.background)(child(bg, 'bgRef')) ?? '#FFFFFF'
       break
     }
-    if (child(root, 'timing') || child(root, 'transition')) warn('动画、放映计时和切换效果未导入。')
-    if (descendants(root, 'hlinkClick').length || descendants(root, 'hlinkHover').length) warn('未保留交互动作和超链接。')
+    if (child(root, 'timing') || child(root, 'transition')) warn('编辑器不播放原稿中的动画、放映计时和切换效果。')
+    if (descendants(root, 'hlinkClick').length || descendants(root, 'hlinkHover').length) warn('编辑器不会触发交互动作和超链接。')
     if (root.getAttribute('show') === '0') warn('原稿中的隐藏页已按普通页面导入。')
 
-    function table(tbl: Element, bounds: NonNullable<ReturnType<typeof box>>) {
+    function table(tbl: Element, bounds: NonNullable<ReturnType<typeof box>>, source: string, parent: Matrix) {
       const cols = children(child(tbl, 'tblGrid'), 'gridCol').map(col => number(col, 'w'))
       const rows = children(tbl, 'tr')
       const totalW = cols.reduce((sum, n) => sum + n, 0), totalH = rows.reduce((sum, tr) => sum + number(tr, 'h'), 0)
@@ -118,7 +156,7 @@ export async function importPptx(data: Uint8Array): Promise<ImportResult<Deck>> 
             const element: SlideElement = { id: '', type: 'rect', x, y, width: w, height: h,
               fill: style.paint(child(cell, 'tcPr')), stroke: '#B0B0B0', strokeWidth: 1 }
             style.text(element, cell)
-            add(element)
+            add(element, { node: cell, source, parent, kind: 'cell' })
           }
           x += w
         }
@@ -133,7 +171,7 @@ export async function importPptx(data: Uint8Array): Promise<ImportResult<Deck>> 
         if (['nvGrpSpPr', 'grpSpPr', 'extLst'].includes(tag)) continue
         limit()
         if (tag === 'grpSp') {
-          warn('组合已拆分为可独立编辑的子对象。')
+          warn('组合中的子对象可以单独编辑。局部回填时保留原有组合层级。')
           objects(node, source, transform(parent, child(node, 'grpSpPr', 'xfrm')), depth + 1)
           continue
         }
@@ -155,8 +193,25 @@ export async function importPptx(data: Uint8Array): Promise<ImportResult<Deck>> 
         const xfrm = child(props, 'xfrm') ?? child(node, 'xfrm') ?? chain.map(n => child(n, 'spPr', 'xfrm')).find(Boolean)
         const bounds = xfrm && box(parent, xfrm, line, warn)
         if (tag === 'graphicFrame') {
-          const tbl = child(node, 'graphic', 'graphicData', 'tbl')
-          if (tbl && bounds) table(tbl, bounds)
+          const frame = child(node, 'graphic', 'graphicData')
+          const tbl = child(frame, 'tbl'), chart = child(frame, 'chart')
+          if (tbl && bounds) table(tbl, bounds, source, parent)
+          else if (chart && !legacy) {
+            const id = relId(chart), target = id && parts.related(source, 'chart', id)
+            if (target && !charts.has(target)) {
+              try { charts.set(target, chartData(parts.root(target))) }
+              catch { charts.set(target, undefined) }
+            }
+            const data = target ? charts.get(target) : undefined
+            page.charts.push({ node, path: target, data })
+            if (data && bounds) {
+              const items = chartPreview(data, bounds)
+              if (items.length && slide.elements.length + items.length < 9500 && visited + items.length < 24000) {
+                for (const item of items) { limit(); add(item, { node, source, parent, xfrm, kind: 'chart' }) }
+                warn('图表使用缓存数据生成锁定预览，最多显示前 4 个系列和 12 个类别。复杂类型简化为柱形图。')
+              } else warn('此图表的预览超过页面限制。')
+            } else warn('无法读取此图表的内嵌缓存或位置。局部回填仍可保留图表原件。')
+          }
           else warn('未导入图表、SmartArt、嵌入对象或无法定位的表格。')
           continue
         }
@@ -168,13 +223,13 @@ export async function importPptx(data: Uint8Array): Promise<ImportResult<Deck>> 
           if (!src) { warn('已跳过外链、缺失或不支持的图片（仅支持 PNG、JPEG、WebP）。'); continue }
           if (child(fill, 'srcRect')?.attributes.length || child(fill, 'tile') || (preset && preset !== 'rect')) warn('图片裁切、蒙版或平铺已简化为原图。')
           if (descendants(node, 'videoFile').length || descendants(node, 'audioFile').length) warn('音视频仅保留预览图。')
-          add({ id: '', type: 'image', ...bounds, src })
+          add({ id: '', type: 'image', ...bounds, src }, { node, source, parent, xfrm, kind: 'shape' })
           continue
         }
         const textBox = flag(child(node, 'nvSpPr', 'cNvSpPr')?.getAttribute('txBox'))
         const type = line ? 'line' : preset === 'ellipse' ? 'ellipse' : textBox || ph ? 'text' : 'rect'
         const element: SlideElement = { id: '', type, ...bounds }
-        style.shape(element, node)
+        style.shape(element, node, legacy ? [] : chain)
         style.text(element, node, chain, baseRole)
         const name = child(node, 'nvSpPr', 'cNvPr')?.getAttribute('name') ?? ''
         // Some generators encode a text box as an invisible rect named “Text N” without txBox.
@@ -184,7 +239,7 @@ export async function importPptx(data: Uint8Array): Promise<ImportResult<Deck>> 
           warn('部分自定义形状或连接线已简化为矩形或直线。')
         }
         if (line && element.text) warn('线条上的文字可能无法显示或导出。')
-        add(element)
+        add(element, { node, source, parent, xfrm, kind: 'shape' })
       }
     }
     if (root.getAttribute('showMasterSp') !== '0') {
@@ -192,13 +247,23 @@ export async function importPptx(data: Uint8Array): Promise<ImportResult<Deck>> 
       if (masterPath && layout?.getAttribute('showMasterSp') !== '0') objects(child(master, 'cSld', 'spTree'), masterPath, identity)
       if (layoutPath) objects(child(layout, 'cSld', 'spTree'), layoutPath, identity)
       if (slide.elements.length > count) {
-        warn('母版或版式中的装饰对象已转为独立对象。')
+        warn('母版或版式中的装饰对象在编辑器中默认锁定。')
       }
     }
     objects(child(root, 'cSld', 'spTree'), path, identity)
     slides.push(slide)
+    pages.push(page)
   }
-  return { content: { kind: 'deck', width, height, slides }, warnings: Array.from(warnings) }
+  const content: Deck = { kind: 'deck', width, height, slides }
+  return { content, warnings: Array.from(warnings), parts, main, pages }
+}
+
+export type PptxSource = Awaited<ReturnType<typeof readPptxSource>>
+
+/** Read native slide objects without running active content or visiting links. */
+export async function importPptx(data: Uint8Array): Promise<ImportResult<Deck>> {
+  const { content, warnings } = await readPptxSource(data)
+  return { content, warnings }
 }
 
 function hex(value: string | undefined, fallback = '000000') {
@@ -252,4 +317,20 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
   const bytes = await pptx.write({ outputType: 'uint8array', compression: true })
   if (!(bytes instanceof Uint8Array)) throw new Error('无法生成演示文稿。')
   return bytes
+}
+
+/** Preserve the original package whenever every edit has a verified mapping.
+ * The caller must display non-empty warnings before saving the prepared copy. */
+export async function exportPptxCopy(deck: Deck, original?: Uint8Array): Promise<{ data: Uint8Array; warnings: string[] }> {
+  if (!original) return { data: await exportPptx(deck), warnings: [] }
+  try {
+    const legacy = deck.slides.every(s => /^slide-\d+$/.test(s.id))
+    return preservePptx(deck, await readPptxSource(original, legacy), original, legacy)
+  } catch (error) {
+    return { data: await exportPptx(deck), warnings: [
+      `无法安全回填原件，副本将按当前画布重建。原因是 ${(error as Error).message}。`,
+      '重建后不保留原生图表及嵌入数据、动画与切换、母版与版式、组合层级、SmartArt 和未识别的对象。',
+      '图表预览和表格会转成普通图形及文字。多种文字样式、图片裁剪和主题效果可能简化。宏、外部链接、交互、签名及原稿批注会移除。',
+    ] }
+  }
 }

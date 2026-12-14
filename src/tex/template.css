@@ -1,0 +1,78 @@
+.modal:has(.template-source) {width:min(610px,95vw)}
+.template-source p, .template-review p {line-height:1.65;color:#586870;overflow-wrap:anywhere}
+.template-source .notice {color:#a94c20;margin-bottom:0}
+.template-source .new-options {grid-template-columns:repeat(3,minmax(0,1fr));margin-top:18px}
+.template-source .new-options button {padding:16px 13px}
+.template-source .new-options button:focus-visible {outline:1px solid var(--teal);outline-offset:0}
+.template-reset {margin-left:auto}
+.modal.wide:has(.template-review) {width:min(980px,95vw);max-height:94dvh}
+.modal:has(.template-review) .dialog-header {margin-bottom:12px}
+.template-review {display:flex;flex-direction:column;gap:14px;height:clamp(360px,94dvh - 100px,610px)}
+.template-tools, .template-entry, .template-tools label, .template-review .dialog-actions label,
+.template-views, .template-risk strong, .template-check {display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap}
+.template-entry {flex:1}
+.template-source .template-entry {margin-top:18px}
+.template-tools {gap:16px}
+.template-tools span {color:var(--teal);font:13px Consolas,monospace;max-width:23%;overflow:hidden;text-overflow:ellipsis}
+.template-review select, .template-entry select {height:32px;min-width:0;border-radius:6px;background:white;border:1px solid #d6dfe0;padding:3px 8px}
+.template-entry select {flex:1}
+.template-columns {display:grid;grid-template-columns:clamp(262px,30%,300px) minmax(0,1fr);min-height:0;flex:1;gap:14px}
+.template-columns aside {overflow:auto;min-width:0;padding:2px 7px 2px 2px;scrollbar-gutter:stable}
+.template-choices {display:grid;gap:6px}
+.template-choices button {position:relative;text-align:left;border:1px solid var(--line);border-radius:8px;padding:10px 8px 10px 36px;line-height:1.4}
+.template-choices button::before {content:'';position:absolute;left:12px;top:12px;width:12px;height:12px;border:1px solid #bbc7c9;border-radius:50%;background:white}
+.template-choices button:hover:enabled {border-color:#98beb2}
+.template-choices button[aria-pressed=true]:enabled {color:var(--teal);border-color:#80b9a9;background:#f1f9f6}
+.template-choices button[aria-pressed=true]:enabled::before {background:var(--teal);border-color:var(--teal);box-shadow:inset 0 0 0 3px white}
+.template-choices small {display:block;color:#64767c;font-size:12px;margin-top:2px}
+.template-review strong {font-weight:600}
+.template-stats {background:#f2f8f6;padding:12px;border-radius:8px}
+.template-stats strong, .template-files strong {color:var(--teal)}
+.template-columns p {margin-top:6px;white-space:normal;font-size:12px}
+.template-risk {margin-top:12px;border-top:1px solid var(--line);padding:12px 3px;user-select:text}
+.template-risk strong, .template-review [role=alert], .template-check[data-warn=true],
+.template-files b:is([data-status=missing],[data-status=external],[data-status=dynamic]) {color:#98511e}
+.template-review [role=alert] {padding:9px;background:#fdf6ec;border-radius:7px}
+.template-options {padding:6px 2px 0}
+.template-options label {display:flex;align-items:flex-start;gap:7px;line-height:1.5;font-size:12px;padding:4px 0;overflow-wrap:anywhere;cursor:pointer}
+.template-options label span {min-width:0}
+.template-options input[type=checkbox] {width:14px;height:14px;accent-color:var(--teal);margin:2px 0;flex:none}
+.template-review summary {cursor:pointer;font-size:12px;margin:6px 0;color:var(--teal)}
+.template-preview {display:flex;flex-direction:column;border:1px solid #dae4e2;border-radius:9px;overflow:hidden;min-height:0}
+.template-views {padding:6px 9px;gap:4px;flex:none}
+.template-views button {padding:6px 12px;border-radius:6px;color:#607079}
+.template-views button:enabled:hover {background:var(--desk)}
+.template-views button[aria-pressed=true] {color:var(--teal);background:var(--mint);font-weight:600}
+.template-views small {font-size:12px;color:#65757b;margin-left:auto;padding-right:4px}
+.template-preview select {margin:0 10px 7px;flex:none;height:28px;font-size:12px}
+.template-preview textarea, .template-files, .template-empty {flex:1;min-height:0;margin:0;border:0;border-block:1px solid var(--line);border-radius:0;background:#f7f9fa;overflow:auto;padding:12px 14px;user-select:text}
+.template-preview textarea {resize:none;font:13px/1.65 Consolas,'Cascadia Mono',monospace;tab-size:2;white-space:pre-wrap;overflow-wrap:anywhere;color:#26383b}
+.template-preview textarea:focus {box-shadow:inset 0 0 0 1px #87b7ac}
+.template-files {padding:6px 14px;font-size:12px;line-height:1.55}
+.template-files strong {display:block;margin:6px 0}
+.template-files div {display:flex;justify-content:space-between;gap:10px;align-items:baseline;padding:5px 0;border-bottom:1px solid #e7eded;overflow-wrap:anywhere}
+.template-files b {font-weight:500;color:#55746d;white-space:nowrap}
+.template-check {padding:9px 12px;color:var(--teal);font-size:12px;white-space:normal;text-align:left}
+.template-check svg:last-child {margin-left:auto}
+.template-check:hover {background:#f6f9f9}
+.template-review .dialog-actions {margin:0}
+.template-review .dialog-actions label {margin-right:auto;flex:1;max-width:360px}
+.template-review .dialog-actions input {height:34px;min-width:0}
+.template-review .dialog-actions span {color:var(--muted);font-size:12px;margin-right:6px}
+@media(max-height:730px) {
+  .modal:has(.template-review) .modal-inner {padding:13px 20px}
+  .template-review {height:calc(94dvh - 72px);gap:10px}
+  .template-choices button {padding-block:7px}
+  .template-choices button::before {top:9px}
+  .template-risk {margin-top:8px;padding-block:9px}
+}
+@media(max-width:800px) {
+  .template-views small, .template-review .dialog-actions span, .template-tools span {display:none}
+  .template-columns {grid-template-columns:230px minmax(0,1fr);gap:8px}
+}
+@media(max-width:640px) {
+  .template-source .new-options, .template-columns {grid-template-columns:minmax(0,1fr)}
+  .template-columns {grid-template-rows:170px minmax(190px,1fr);overflow:auto}
+  .template-tools, .template-review .dialog-actions {flex-wrap:wrap;gap:6px}
+  .template-review .dialog-actions label, .template-entry {flex-basis:100%;max-width:none}
+}

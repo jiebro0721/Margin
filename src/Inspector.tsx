@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { BookmarkPlus, Check, CheckCheck, ChevronLeft, ChevronRight, Clock3, CornerUpLeft, History, MessageSquareText, Plus, RotateCcw, SendHorizontal, X } from 'lucide-react'
 import { changeSuggestion, fromBase64, located, type Anchor, type Project, type Thread } from './core/project.ts'
 import type { Tab } from './core/workspace.ts'
@@ -9,6 +9,7 @@ import type { DocumentBody } from './core/model.ts'
 import { importFile } from './io/files.ts'
 
 export type Panel = 'comments'|'history'|'original'
+const WordPreview = lazy(()=>import('./word/WordPreview.tsx').then(m=>({default:m.WordPreview})))
 interface Props {
   panel: Panel
   close: () => void
@@ -21,6 +22,7 @@ interface Props {
   jump: (t: Thread) => void
   travel: (count: number) => void
   status: (message: string) => void
+  inspectOriginal: () => void
 }
 function address(p: Project, a: Anchor) {
   if (a.type === 'text') return a.quote || '插入点'
@@ -126,21 +128,21 @@ function Versions({tab, save, travel, status}: Props) {
   </div>
 }
 
-function Original({original}: {original: NonNullable<Project['original']>}) {
+function Original({original,inspect}: {original: NonNullable<Project['original']>;inspect:()=>void}) {
   const [page, setPage] = useState(1), [count, setCount] = useState(1)
   const [content, setContent] = useState<DocumentBody>(), [error, setError] = useState('')
   const canvas = useRef<HTMLCanvasElement>(null)
-  const pdf = /\.pdf$/i.test(original.name)
+  const pdf = /\.pdf$/i.test(original.name), docx=/\.docx$/i.test(original.name), pptx=/\.pptx$/i.test(original.name)
+  const data = useMemo(()=>fromBase64(original.base64),[original])
   useEffect(() => {
     let cancelled = false
     async function render() {
-      const data = fromBase64(original.base64)
       if (pdf) {
         const {renderPdfPage} = await import('./io/pdf.ts')
         if (!canvas.current) return
         const n = await renderPdfPage(data, page, canvas.current)
         if (!cancelled) setCount(n)
-      } else if (!content) {
+      } else if (!docx && !content) {
         const body = (await importFile({data, name: original.name})).project.content
         if (!cancelled) {setContent(body); if (body.kind === 'deck') setCount(body.slides.length)}
       }
@@ -149,7 +151,9 @@ function Original({original}: {original: NonNullable<Project['original']>}) {
     return () => {cancelled = true}
   }, [original, page])
   return <div className="original-pane">
-    <b>{original.name}</b><p className="empty-note">{pdf ? '原始 PDF · 只读' : '导入时的内容 · 只读近似排版，未比对原分页'}</p>
+    <b>{original.name}</b><p className="empty-note">{pdf ? '原始 PDF · 只读' : docx ? 'Word 原件 · 根据文档样式和分节预览，分页可能有差异' : '导入时的内容 · 只读近似排版'}</p>
+    {(pdf || pptx) && <button className="secondary inspect-source" onClick={inspect}>{pdf?'OCR 与表格校对':'查看母版、图表与动画'}</button>}
+    {docx && <div className="original-text word-original"><Suspense fallback="正在读取版式…"><WordPreview data={data}/></Suspense></div>}
     {error && <p>{error}</p>}
     {count > 1 && <div className="original-nav"><IconButton icon={ChevronLeft} label="原件上一页" onClick={() => setPage(page-1)} disabled={page <= 1}/>{page} / {count}<IconButton icon={ChevronRight} label="原件下一页" onClick={() => setPage(page+1)} disabled={page >= count}/></div>}
     {pdf && <canvas ref={canvas}/>}
@@ -163,6 +167,6 @@ export function Inspector(props: Props) {
   const HeadingIcon = panel === 'history' ? History : MessageSquareText
   return <aside className={`inspector panel-${panel}`}>
     <div className="inspector-heading"><HeadingIcon size={17}/>{{history:'版本历史', comments:'批注', original:'对照原件'}[panel]}<IconButton icon={X} label="关闭侧栏" onClick={close}/></div>
-    {panel === 'comments' ? <Comments {...props}/> : panel === 'history' ? <Versions {...props}/> : tab.project.original && <Original original={tab.project.original}/>}
+    {panel === 'comments' ? <Comments {...props}/> : panel === 'history' ? <Versions {...props}/> : tab.project.original && <Original original={tab.project.original} inspect={props.inspectOriginal}/>}
   </aside>
 }

@@ -8,6 +8,7 @@ const FORMATS = {
   margin: 'Margin 工程', tex: 'TeX 文稿', txt: '纯文本', docx: 'Word 文档',
   pdf: 'PDF 文档', pptx: 'PowerPoint 演示文稿',
 }
+const SAVE_FORMATS = { ...FORMATS, zip: 'LaTeX 工程包', json: 'JSON 数据' }
 
 class DocumentError extends Error {}
 
@@ -27,7 +28,7 @@ function formatOf(name) {
     throw new DocumentError('请输入有效的文件名，不要包含路径。')
   }
   const ext = path.extname(name).slice(1).toLowerCase()
-  if (!Object.hasOwn(FORMATS, ext) || !name.slice(0, -ext.length - 1).trim()) {
+  if (!Object.hasOwn(SAVE_FORMATS, ext) || !name.slice(0, -ext.length - 1).trim()) {
     throw new DocumentError('不支持此文件格式。')
   }
   return ext
@@ -196,6 +197,7 @@ function createDocumentIO({ chooseOpen, chooseSave, printToPDF }) {
       if (!selected) return null
       const name = path.basename(selected)
       const ext = formatOf(name)
+      if (!Object.hasOwn(FORMATS, ext)) throw new DocumentError('请通过对应的工程或工作台入口导入。')
       const file = await resolveSelection(selected, ext)
       const data = await readDocument(file)
       if (ext === 'margin') return { ...remember(file, data), data }
@@ -206,7 +208,7 @@ function createDocumentIO({ chooseOpen, chooseSave, printToPDF }) {
     save: exclusive(async request => {
       const { name, data, handle, digest: expected } = request ?? {}
       const ext = formatOf(name)
-      if (ext === 'pdf') throw new DocumentError('请使用导出 PDF 功能。')
+      if (ext === 'pdf' || ext === 'zip') throw new DocumentError('请使用编译或导出功能。')
       if (!(data instanceof Uint8Array)) throw new DocumentError('无效的文件内容。')
       checkSize(data.byteLength)
       if (!data.byteLength && ext === 'margin') throw new DocumentError('不能保存空工程。')
@@ -225,6 +227,18 @@ function createDocumentIO({ chooseOpen, chooseSave, printToPDF }) {
       return remember(target.file, data)
     }),
 
+    saveBuild: exclusive(async request => {
+      const { name, data } = request ?? {}
+      const ext = formatOf(name)
+      const signature = ext === 'zip' ? 'PK\x03\x04' : ext === 'pdf' ? '%PDF-' : null
+      if (!signature || !(data instanceof Uint8Array) || Buffer.from(data.subarray(0,signature.length)).toString('latin1') !== signature) {
+        throw new DocumentError('只能保存有效的 PDF 或 ZIP 副本。')
+      }
+      checkSize(data.byteLength)
+      const target = await destination(name, ext)
+      return target ? exportCopy(target, data) : null
+    }),
+
     exportPdf: exclusive(async request => {
       const { name, width, height } = request ?? {}
       if (formatOf(name) !== 'pdf') throw new DocumentError('请使用 .pdf 扩展名。')
@@ -240,4 +254,4 @@ function createDocumentIO({ chooseOpen, chooseSave, printToPDF }) {
   }
 }
 
-module.exports = { createDocumentIO, FORMATS, MAX_BYTES, messageFor }
+module.exports = { createDocumentIO, FORMATS, SAVE_FORMATS, MAX_BYTES, messageFor, readDocument, DocumentError }

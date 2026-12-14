@@ -69,11 +69,17 @@ export function checkedImage(src: string | undefined) {
 
 interface Relation { type: string; path: string }
 
+export function relationshipsPath(source: string) {
+  const split = source.lastIndexOf('/') + 1
+  return `${source.slice(0, split)}_rels/${source.slice(split)}.rels`
+}
+
 export function presentationParts(data: Uint8Array, warn: (message: string) => void) {
   const files = readOffice(data)
   const roots = new Map<string, Element>()
   const relationships = new Map<string, Map<string, Relation>>()
   const images = new Map<string, string>()
+  const ambiguous = new Set<string>()
   if (Object.keys(files).some(p => !p.endsWith('/') && /(?:vbaProject\.bin|\/embeddings\/|\/activeX\/)/i.test(p))) {
     warn('未导入宏、ActiveX 或嵌入式文件；不会执行这些内容。')
   }
@@ -86,11 +92,13 @@ export function presentationParts(data: Uint8Array, warn: (message: string) => v
 
   function related(source: string, type: string, id?: string) {
     if (!relationships.has(source)) {
-      const split = source.lastIndexOf('/') + 1
-      const rels = root(`${source.slice(0, split)}_rels/${source.slice(split)}.rels`)
+      const rels = root(relationshipsPath(source))
       const refs = new Map<string, Relation>()
+      const seen = new Set<string>()
       for (const rel of children(rels, 'Relationship')) {
         const key = rel.getAttribute('Id')
+        if (key && seen.has(key)) ambiguous.add(source)
+        if (key) seen.add(key)
         const kind = rel.getAttribute('Type')?.split('/').pop()
         const target = resolvePart(source, rel.getAttribute('Target') ?? '')
         if (!target || rel.getAttribute('TargetMode')?.toLowerCase() === 'external') {
@@ -116,5 +124,7 @@ export function presentationParts(data: Uint8Array, warn: (message: string) => v
     }
     return images.get(path)
   }
-  return { root, related, image }
+  return { root, related, image, files, ambiguous }
 }
+
+export type PresentationParts = ReturnType<typeof presentationParts>

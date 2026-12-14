@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { strToU8, zipSync } from 'fflate'
+import { readFile } from 'node:fs/promises'
+import { strFromU8, strToU8, zipSync } from 'fflate'
 import { JSDOM } from 'jsdom'
 import { equationIndex } from '../src/core/equations.ts'
 import { parseTex } from '../src/core/tex.ts'
@@ -83,6 +84,26 @@ test('section numbering restarts and stays automatic on reopen', async () => {
   assert.deepEqual(index(reopened).entries.map(e => e.number), ['(1.1)', '', '(1.2)', '(2.1)'])
 })
 
+test('localized Word saves keep scoped SEQ numbers automatic when Heading1 becomes a numeric ID', async () => {
+  const source = String.raw`\documentclass{ctexart}
+\numberwithin{equation}{section}
+\begin{document}
+\section{甲}\begin{equation}a=1\label{eq:a}\end{equation}
+\section*{附}\begin{equation}b=2\label{eq:b}\end{equation}
+\section{乙}\begin{equation}c=3\label{eq:c}\end{equation}
+\eqref{eq:a}、\eqref{eq:b}、\eqref{eq:c}
+\end{document}`
+  const parts = readOffice((await exportDocx(source)).data)
+  for (const path of ['word/document.xml', 'word/styles.xml']) {
+    const text = strFromU8(parts[path]).replaceAll('"Heading1"','"1"').replace(/w:name w:val="Heading 1"/gi, 'w:name w:val="heading 1"')
+    parts[path] = strToU8(text)
+  }
+  const reopened = await importDocx(zipSync(parts))
+  const view = index(reopened.content.source)
+  assert.deepEqual(view.entries.map(e=>[e.mode,e.number]),[['auto','(1.1)'],['auto','(1.2)'],['auto','(2.1)']])
+  assert.ok(!reopened.warnings.some(w=>w.includes('自定义标签')))
+})
+
 test('chapter and section counters distinguish starred headings after a Word round trip', async () => {
   const source = String.raw`\documentclass{ctexbook}
 \usepackage{amsmath}
@@ -161,6 +182,32 @@ test('matrix delimiters, cases, alignment and fractions stay editable in Word an
   const patched = await exportDocx(revised, out.data)
   assert.deepEqual(patched.warnings, [])
   assert.equal((await importDocx(patched.data)).content.source, revised)
+})
+
+test('the shipped example keeps all four numbered displays, grouped sums and references in Word',async()=>{
+  const text=await readFile(new URL('../examples/equation-numbering.tex',import.meta.url),'utf8')
+  const doc=await exportDocx(text)
+  assert.deepEqual(doc.warnings,[])
+  const root=documentXml(doc.data)
+  assert.equal(root.getElementsByTagNameNS(math,'oMath').length,4)
+  assert.equal(root.getElementsByTagNameNS(math,'bar').length,2)
+  const terms=root.getElementsByTagNameNS(math,'nary')
+  assert.equal(terms.length,2)
+  const power=terms[1].getElementsByTagNameNS(math,'sSup')[0]
+  assert.equal(power.getElementsByTagNameNS(math,'d').length,1)
+  assert.equal(power.getElementsByTagNameNS(math,'sup')[0].textContent,'2')
+  const reopened=(await importDocx(doc.data)).content.source
+  assert.match(reopened,/\\overline\{\\Delta T\}/)
+  assert.deepEqual(index(reopened).entries.map(e=>e.number),['(1.1)','(A)','(1.2)','(2.1)'])
+  assert.deepEqual(index(reopened).refs,index(text).refs)
+})
+
+test('common math palette accents remain editable after a native Word round trip',async()=>{
+  const expression=String.raw`\vec{v}+\hat{a}+\dot{x}+\ddot{x}+\tilde{y}+\bar{z}+\underline{AB}+\overrightarrow{AB}`
+  const doc=await exportDocx(`\\[${expression}\\]`)
+  assert.deepEqual(doc.warnings,[])
+  assert.equal(documentXml(doc.data).getElementsByTagNameNS(math,'acc').length,6)
+  assert.equal(parseTex((await importDocx(doc.data)).content.source)[0].text,expression)
 })
 
 test('invalid matrix dimensions and unknown content keep the original and produce a visible warning', async () => {

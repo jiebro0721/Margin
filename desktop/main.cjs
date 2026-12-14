@@ -1,6 +1,10 @@
 const path = require('node:path')
+const { createHash } = require('node:crypto')
 const { app, BrowserWindow, dialog, Menu, protocol, session } = require('electron')
-const { createDocumentIO, FORMATS, messageFor } = require('./files.cjs')
+const { createDocumentIO, FORMATS, SAVE_FORMATS, messageFor } = require('./files.cjs')
+const { createTexPicker } = require('./tex-files.cjs')
+const { createTexEngine } = require('./tex-engine.cjs')
+const { ocr } = require('./ocr.cjs')
 const { ENTRY, resource, serve } = require('./resources.cjs')
 
 app.setName('Margin')
@@ -36,10 +40,10 @@ function bindWindow(win) {
     },
     async chooseSave(name, ext) {
       const result = await dialog.showSaveDialog(win, {
-        title: ext === 'margin' ? '保存 Margin 工程' : `导出${FORMATS[ext]}`,
+        title: ext === 'margin' ? '保存 Margin 工程' : `导出${SAVE_FORMATS[ext]}`,
         buttonLabel: ext === 'margin' ? '保存' : '导出', defaultPath: name,
         properties: ['showOverwriteConfirmation', 'dontAddToRecent'],
-        filters: [{ name: FORMATS[ext], extensions: [ext] }],
+        filters: [{ name: SAVE_FORMATS[ext], extensions: [ext] }],
       })
       return result.canceled ? null : result.filePath
     },
@@ -48,12 +52,44 @@ function bindWindow(win) {
 
   // Scope IPC to this window and only its trusted top frame, never subframes.
   const trusted = event => event.senderFrame === contents.mainFrame && event.senderFrame?.url === ENTRY
-  for (const method of ['open', 'save', 'exportPdf']) {
+  const engine = createTexEngine()
+  let bridge, approved, asking = false
+  async function tex(request) {
+    if (request?.action !== 'compile') return engine.run(request)
+    const declined = {ok:false,buildId:'',synctex:false,log:'未授权运行此版本的 TeX 源码。',error:'编译已取消。'}
+    if (asking || !Array.isArray(request.files) || request.files.length>512) return declined
+    const digest=createHash('sha256').update(JSON.stringify(request)).digest('hex')
+    if (approved !== digest) {
+      asking=true
+      try {
+        const {response}=await dialog.showMessageBox(win,{
+          type:'warning', title:'运行本地 TeX 引擎', message:'仅编译你信任的源文件和依赖。',
+          detail:`本次快照共 ${request.files.length} 个文件。Margin 将在临时目录中运行 TeX，关闭 shell escape 和自动安装。临时目录不能隔离系统，恶意源码仍可能读取本机文件。`,
+          buttons:['取消','信任此版本并编译'],defaultId:0,cancelId:0,noLink:true,
+        })
+        if (response!==1 || win.isDestroyed()) return declined
+        approved=digest
+      } finally {asking=false}
+    }
+    return engine.run(request)
+  }
+  const methods = {...io, pickTex:createTexPicker(options => dialog.showOpenDialog(win,options)),
+    tex, ocr,
+    bridge:request => (bridge ??= require('./bridge.cjs').createBridge()).run(request)}
+  const release = () => {
+    void engine.dispose().catch(() => {})
+    if (bridge) void Promise.resolve(bridge.dispose()).catch(() => {})
+  }
+  contents.once('destroyed', release)
+  contents.once('render-process-gone', release)
+  for (const method of Object.keys(methods)) {
     contents.ipc.handle(`margin:${method}`, async (event, request) => {
       if (!trusted(event)) return { error: '无权访问文件。' }
       try {
-        return { value: await io[method](request) }
+        return { value: await methods[method](request) }
       } catch (error) {
+        if (method === 'ocr' && !error.code && /^[\u4e00-\u9fffA-Z][^/\\:]{0,150}$/.test(error.message)) return {error:error.message}
+        if (method === 'bridge') return {error:'本机会话连接不可用，请检查 DSH 插件和配对状态。'}
         return { error: messageFor(error) }
       }
     })
