@@ -88,7 +88,13 @@ export function FormulaDialog({initial, insert, entry, standalone, auto, suggest
   }, [source])
   // Closing the shortcut editor unmounts its focused button. Restore focus
   // after React commits that removal, so a chord typed immediately reaches math.
-  useLayoutEffect(() => {if (!source && !help) field?.focus()}, [field, source, help])
+  useLayoutEffect(() => {
+    if (source || help || !field) return
+    // MathLive schedules its inner editor on the next animation frame. Focus
+    // the host synchronously as well to route chords between the two frames.
+    HTMLElement.prototype.focus.call(field,{preventScroll:true})
+    field.focus()
+  }, [field, source, help])
 
   const insertLatex = useCallback((latex: string) => {
     field?.insert(latex, {format: 'latex', selectionMode: 'placeholder', focus: true, scrollIntoView: true})
